@@ -1,0 +1,1454 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+    chmodSync,
+    cpSync,
+    mkdirSync,
+    mkdtempDisposableSync,
+    readFileSync,
+    renameSync,
+    writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+
+import { openReport, reportPush, sindriResultsPush } from "@dusk/test-artifacts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Effect, Schema } from "effect";
+
+import { submitMimirRun } from "./ci-mimir.mjs";
+
+const ciScript = new URL("ci.mjs", import.meta.url);
+const passingResult = {
+    checks: ["typecheck"],
+    checkRuns: [{ checkKey: "command:0", name: "typecheck" }],
+    diagnostics: [],
+    commandViolations: [],
+    toolFailures: [],
+    exceptionCount: 0,
+};
+
+await test("CI reads live PR labels and keeps label and static runs out of full CI concurrency", () => {
+    const caller = readFileSync(
+        new URL("../.github/workflows/ci.yml", import.meta.url),
+        "utf8",
+    );
+    const labels = readFileSync(
+        new URL("../.github/workflows/ci-label.yml", import.meta.url),
+        "utf8",
+    );
+    const docs = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
+    const concurrency = /^ {8}concurrency:\n(?:^ {12}.*\n)+/m;
+    const block = caller.match(concurrency)?.[0];
+    assert.ok(block);
+    assert.equal(docs.match(concurrency)?.[0], block);
+    assert.match(block, /needs\.lane\.outputs\.lane == 'static' && '-static'/u);
+    assert.match(block, /github\.run_attempt == 1.*format\('run-\{0\}'/u);
+    assert.match(block, /cancel-in-progress: .*github\.run_attempt == 1/u);
+    assert.doesNotMatch(caller, /types:.*\b(un)?labeled\b/u);
+    assert.match(labels, /types: \[labeled, unlabeled\]/u);
+    assert.match(labels, /github\.event\.label\.name == 'risk:low'/u);
+    assert.match(caller, /pr-ci-lane: .*needs\.lane\.outputs\.lane/u);
+
+    const select = caller.match(
+        /- name: Read live PR labels[^]*?run: \|\n((?:^ {18}.*\n)+)/mu,
+    );
+    assert.ok(select);
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-live-lane-"));
+    writeFileSync(
+        join(workspace.path, "curl"),
+        '#!/bin/sh\nprintf "%s\\n" "$CURRENT_PR"\n',
+        { mode: 0o755 },
+    );
+    const head = "a".repeat(40);
+    for (const { liveLabels, repository, lane } of [
+        {
+            liveLabels: ["risk:low"],
+            repository: "Dusk-Studio/dsp",
+            lane: "static",
+        },
+        { liveLabels: [], repository: "Dusk-Studio/dsp", lane: "full" },
+        {
+            liveLabels: ["documentation"],
+            repository: "Dusk-Studio/dsp",
+            lane: "full",
+        },
+        { liveLabels: ["risk:low"], repository: "fork/dsp", lane: "full" },
+    ]) {
+        const output = join(workspace.path, "output");
+        writeFileSync(output, "");
+        const result = spawnSync("bash", ["-eo", "pipefail", "-c", select[1]], {
+            env: {
+                ...process.env,
+                PATH: `${workspace.path}:${process.env.PATH}`,
+                CURRENT_PR: JSON.stringify({
+                    state: "open",
+                    head: { sha: head, repo: { full_name: repository } },
+                    labels: liveLabels.map((name) => ({ name })),
+                }),
+                EXPECTED_HEAD: head,
+                PR_NUMBER: "55",
+                GITHUB_REPOSITORY: "Dusk-Studio/dsp",
+                GITHUB_OUTPUT: output,
+            },
+            encoding: "utf8",
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(readFileSync(output, "utf8"), `lane=${lane}\n`);
+    }
+});
+
+await test("jobs that read live PR labels declare pull-requests read", () => {
+    const jobs = (workflow) => {
+        const source = readFileSync(
+            new URL(`../.github/workflows/${workflow}.yml`, import.meta.url),
+            "utf8",
+        );
+        return Object.fromEntries(
+            [...source.matchAll(/^ {4}([\w-]+):\n((?:^ {8}.*\n|^\n)*)/gmu)].map(
+                ([, name, job]) => [name, job],
+            ),
+        );
+    };
+    const staticChecks = Object.entries(jobs("reusable-ci")).filter(([, job]) =>
+        /^ {12}- [&*]confirm-static-lane$/mu.test(job),
+    );
+    assert.deepEqual(
+        staticChecks.map(([name]) => name),
+        ["gate", "browser"],
+    );
+
+    const caller = jobs("ci");
+    for (const [name, job] of [
+        ...staticChecks,
+        ["Read PR lane (lane)", caller.lane],
+        ["caller ci", caller.ci],
+    ]) {
+        const permissions = job?.match(/^ {8}permissions:\n((?:^ {12}.*\n)*)/mu);
+        assert.match(
+            permissions?.[1] ?? "",
+            /^ {12}pull-requests: read$/mu,
+            name,
+        );
+    }
+});
+
+await test("fork and static PRs select jobs without Turbo cache OIDC", () => {
+    const workflow = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const job = (name) =>
+        workflow.match(
+            new RegExp(`^    ${name}:\n(?:^ {8}.*\n|^\n)*`, "m"),
+        )?.[0] ?? "";
+    const policy =
+        /\(inputs\.turbo-remote-cache && \(github\.event_name == 'push' \|\| github\.event_name == 'schedule' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository && !\(inputs\.pr-ci-lane == 'static'/u;
+    assert.doesNotMatch(workflow, /^ {4}cache-mode:/mu);
+    assert.match(
+        job("gate"),
+        /DSP_TURBO_CACHE=.*'schedule' && 'local:,remote:w'/u,
+    );
+    for (const name of [
+        "gate",
+        "db",
+        "unit-shard",
+        "db-shard",
+        "browser-shard",
+    ]) {
+        const uncached = job(name);
+        const cached = job(`${name}-cache`);
+        const ifLine = /^ {8}if: (.*)$/mu;
+        assert.match(cached.match(ifLine)?.[1] ?? "", policy, name);
+        if (name !== "db") {
+            assert.match(uncached.match(ifLine)?.[1] ?? "", policy, name);
+            assert.match(
+                uncached.match(ifLine)?.[1] ?? "",
+                /!\(inputs\.turbo-remote-cache/u,
+                name,
+            );
+        } else {
+            assert.match(uncached, /needs\.db-cache\.result == 'skipped'/u);
+        }
+        assert.doesNotMatch(
+            uncached,
+            /id-token: write|permissions: \*cache-permissions/u,
+            name,
+        );
+        assert.match(
+            cached,
+            /id-token: write|permissions: \*cache-permissions/u,
+            name,
+        );
+    }
+    for (const step of [
+        "fetch-turbo-cache",
+        "fetch-turbo-cache-team",
+        "fetch-turbo-cache-token",
+        "fetch-turbo-cache-signature",
+        "prepare-turbo-cache",
+    ]) {
+        assert.match(
+            job("gate"),
+            new RegExp(
+                String.raw`&${step}\n +name: [^\n]+\n +if: .*endsWith\(github\.job, '-cache'\)`,
+                "u",
+            ),
+        );
+    }
+    const keys = [
+        ...job("gate").matchAll(/^ +secret-name: (TURBO_[A-Z_]+)$/gmu),
+    ].map(([, key]) => key);
+    assert.deepEqual(keys, [
+        "TURBO_API",
+        "TURBO_TEAM",
+        "TURBO_TOKEN",
+        "TURBO_REMOTE_CACHE_SIGNATURE_KEY",
+    ]);
+});
+
+await test("the opt-in browser build follows the plan and feeds both shard jobs", () => {
+    const workflow = browserBuildWorkflow();
+    const producer = workflow.job("plan");
+    assert.match(producer, /^        name: browser plan$/mu);
+    assert.match(producer, /^        needs: tree-proof$/mu);
+    assert.match(producer, /^        runs-on: \$\{\{ inputs.runner \}\}$/mu);
+    assert.match(
+        producer,
+        /if: .*inputs\.browser-build-command != '' .*\n +run: pnpm install --frozen-lockfile/u,
+    );
+    assert.match(
+        producer,
+        /name: dsp-browser-build-\$\{\{ github.run_attempt \}\}/u,
+    );
+    for (const name of ["browser-shard", "browser-shard-cache"]) {
+        const shard = workflow.job(name);
+        assert.match(shard, /^        needs: plan$/mu);
+        assert.match(
+            shard,
+            /^        if: .*needs\.plan\.result == 'success' \|\| \(inputs\.browser-build-command != '' && needs\.plan\.outputs\.shards != ''\)/mu,
+        );
+    }
+    const shard = workflow.job("browser-shard");
+    assert.match(
+        shard,
+        /if: .*inputs\.browser-build-command != '' && \(needs\.plan\.result != 'success' \|\| needs\.plan\.outputs\.build-attempt == ''\)/u,
+    );
+    assert.match(
+        shard,
+        /name: dsp-browser-build-\$\{\{ needs.plan.outputs.build-attempt \}\}/u,
+    );
+    assert.ok(
+        shard.indexOf("Verify and extract browser build") <
+            shard.indexOf("Run pnpm ci:browser"),
+    );
+    assert.match(
+        workflow.job("browser-shard-cache"),
+        /steps: \*browser-shard-steps/u,
+    );
+});
+
+await test("browser builds preserve paths, modes and included symlinks and require matching provenance", () => {
+    const workflow = browserBuildWorkflow();
+    const producer = workflow.script("plan", "Build and package browser outputs");
+    const extract = workflow.script(
+        "browser-shard",
+        "Verify and extract browser build",
+    );
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-browser-build-"));
+    const cwd = workspace.path;
+    const git = (...args) =>
+        execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    git("init", "--quiet");
+    const commit = () =>
+        git(
+            "-c",
+            "user.name=DSP",
+            "-c",
+            "user.email=dsp@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "fixture",
+        );
+    commit();
+    const first = git("rev-parse", "HEAD");
+    const env = {
+        ...process.env,
+        RUNNER_TEMP: cwd,
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_OUTPUT: join(cwd, "output"),
+        GITHUB_ENV: join(cwd, "env"),
+        BUILD_ATTEMPT: "1",
+        BUILD_PATHS:
+            "apps/app/build/\napps/admin/build/\napps/app/alias\napps/app/generated/\napps/app/link\napps/app/latest\n",
+        BUILD_COMMAND: `mkdir -p apps/{app,admin}/build apps/app/generated/child
+            git rev-parse HEAD > apps/app/build/.commit
+            printf '#!/bin/sh\n' > apps/admin/build/server
+            chmod +x apps/admin/build/server
+            printf '<h1>Shared build</h1>\n' > apps/app/generated/index.html
+            ln -sfn generated apps/app/alias
+            ln -sfn ../../app/alias apps/admin/build/app
+            ln -sfn generated/child apps/app/link
+            ln -sfn link/../index.html apps/app/latest`,
+    };
+    const run = (script, overrides) =>
+        spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+            cwd,
+            env: { ...env, ...overrides },
+            encoding: "utf8",
+        });
+    const failure = run(producer, { BUILD_COMMAND: "exit 12" });
+    assert.equal(failure.status, 12, failure.stderr);
+    const empty = run(producer, { BUILD_PATHS: "" });
+    assert.equal(empty.status, 1, empty.stderr);
+    assert.match(empty.stdout, /Set browser-build-paths/u);
+    const omitted = run(producer, {
+        BUILD_PATHS: "apps/app/alias",
+    });
+    assert.equal(omitted.status, 1, omitted.stderr);
+    assert.match(
+        omitted.stderr,
+        /"apps\/app\/alias" needs "apps\/app\/generated"/u,
+    );
+    const broken = run(producer, {
+        BUILD_PATHS: "apps/app/broken",
+        BUILD_COMMAND: "ln -s missing apps/app/broken",
+    });
+    assert.equal(broken.status, 1, broken.stderr);
+    assert.match(broken.stderr, /unresolved target "missing"/u);
+    const packed = run(producer);
+    assert.equal(packed.status, 0, packed.stderr);
+    const archive = join(cwd, "dsp-browser-build-archive");
+    assert.deepEqual(
+        JSON.parse(readFileSync(join(archive, "manifest.json"), "utf8")),
+        {
+            commit: first,
+            run: "42",
+            attempt: "1",
+            paths: [
+                "apps/app/build",
+                "apps/admin/build",
+                "apps/app/alias",
+                "apps/app/generated",
+                "apps/app/link",
+                "apps/app/latest",
+            ],
+        },
+    );
+
+    const manifest = join(archive, "manifest.json");
+    renameSync(manifest, `${manifest}.backup`);
+    assert.equal(run(extract).status, 1);
+    renameSync(`${manifest}.backup`, manifest);
+    assert.equal(run(extract, { BUILD_ATTEMPT: "2" }).status, 1);
+    const unpacked = run(extract, { GITHUB_RUN_ATTEMPT: "2" });
+    assert.equal(unpacked.status, 0, unpacked.stderr);
+    const directory = join(cwd, "dsp-browser-build");
+    assert.equal(
+        readFileSync(env.GITHUB_ENV, "utf8"),
+        `DSP_BROWSER_BUILD_DIR=${directory}\n`,
+    );
+    assert.equal(
+        readFileSync(join(directory, "apps/app/build/.commit"), "utf8").trim(),
+        first,
+    );
+    for (const alias of ["apps/app/alias", "apps/admin/build/app"]) {
+        assert.equal(
+            readFileSync(join(directory, alias, "index.html"), "utf8"),
+            "<h1>Shared build</h1>\n",
+        );
+    }
+    assert.equal(
+        readFileSync(join(directory, "apps/app/latest"), "utf8"),
+        "<h1>Shared build</h1>\n",
+    );
+    execFileSync("bash", [
+        "-c",
+        'test -x "$1"',
+        "bash",
+        join(directory, "apps/admin/build/server"),
+    ]);
+    commit();
+    const mismatch = run(extract);
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stdout, /manifest does not match/u);
+});
+
+function browserBuildWorkflow() {
+    const source = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const job = (name) =>
+        source.match(new RegExp(`^    ${name}:\n(?:^ {8}.*\n|^\n)*`, "m"))?.[0] ??
+        "";
+    return {
+        job,
+        script(jobName, stepName) {
+            const script = job(jobName).match(
+                new RegExp(
+                    `^ {12}- name: ${stepName}\n(?:^ {14}.*\n)*?^ {14}run: \\|\n((?:^ {18}.*\n|^\n)+)`,
+                    "m",
+                ),
+            )?.[1];
+            assert.ok(script, stepName);
+            return script.replace(/^ {18}/gmu, "");
+        },
+    };
+}
+
+await test("a rejected push proof ignores empty DB and browser selections", () => {
+    const source = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const job = (name) =>
+        source.match(
+            new RegExp(`^ {4}${name}:\\n(?:^ {8}.*\\n|^\\n)*`, "m"),
+        )?.[0] ?? "";
+    const evaluate = (name, field, inputs, needs) => {
+        const expression = job(name).match(
+            new RegExp(`^ {8,12}${field}: \\$\\{\\{ (.*) \\}\\}$`, "m"),
+        )?.[1];
+        assert.ok(expression, `${name}.${field}`);
+        const condition = expression
+            .replace(
+                /\b(inputs|needs)\.([\w-]+)/gu,
+                (_, context, key) => `${context}[${JSON.stringify(key)}]`,
+            )
+            .replace("github.event.pull_request.labels.*.name", "[]");
+        return runInNewContext(
+            condition,
+            {
+                inputs,
+                needs,
+                github: { event_name: "push", event: { pull_request: {} } },
+                cancelled: () => false,
+                always: () => true,
+                contains: (list, value) => list.includes(value),
+            },
+            { timeout: 1000 },
+        );
+    };
+    const inputs = {
+        "main-tree-skip": true,
+        "browser-selection": "empty",
+        "db-selection": "empty",
+        "db-shards": 8,
+        "browser-shards": 6,
+        "tool-mode": false,
+        "turbo-remote-cache": false,
+    };
+    const needs = {
+        "tree-proof": { result: "success", outputs: { reused: "" } },
+        "db-cache": { result: "skipped" },
+        "db-plan": { result: "success" },
+        plan: { result: "success" },
+    };
+    for (const name of ["plan", "db-plan", "browser-shard", "db-shard"]) {
+        assert.equal(evaluate(name, "if", inputs, needs), true, name);
+    }
+    for (const [name, directory] of [
+        ["browser", "ci-reports/browser-blob"],
+        ["db", "ci-reports/db"],
+    ]) {
+        assert.equal(evaluate(name, "if", inputs, needs), true, name);
+        assert.equal(
+            evaluate(name, "DSP_CI_REPORT_DIR", inputs, needs),
+            directory,
+        );
+    }
+    const shell = (anchor) => {
+        const step = source.match(
+            new RegExp(`^ {12}- &${anchor}\\n(?:^ {14}.*\\n)+`, "m"),
+        )?.[0];
+        const script = step?.match(/^ {14}run: \|\n((?:^ {18}.*\n)+)/mu)?.[1];
+        assert.ok(script, anchor);
+        return script;
+    };
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-fallback-"));
+    for (const [kind, prefix, count] of [
+        ["db", "db-results", 8],
+        ["browser", "browser-blob", 6],
+    ]) {
+        const output = join(workspace.path, `${kind}-output`);
+        execFileSync("bash", ["-eo", "pipefail", "-c", shell("plan-shards")], {
+            env: {
+                ...process.env,
+                SHARD_COUNT: String(count),
+                GITHUB_OUTPUT: output,
+            },
+        });
+        const shards = JSON.parse(
+            readFileSync(output, "utf8").trim().slice("shards=".length),
+        );
+        assert.deepEqual(
+            shards,
+            Array.from({ length: count }, (_, index) => index + 1),
+        );
+        const aggregate = spawnSync(
+            "bash",
+            ["-eo", "pipefail", "-c", shell("extract-shard-reports")],
+            {
+                env: {
+                    ...process.env,
+                    DSP_CI_SHARDS: JSON.stringify(shards),
+                    DSP_CI_ARTIFACT_PREFIX: prefix,
+                    RUNNER_TEMP: workspace.path,
+                    GITHUB_STEP_SUMMARY: output,
+                },
+                encoding: "utf8",
+            },
+        );
+        assert.equal(aggregate.status, 1, aggregate.stderr);
+        assert.equal(
+            [...aggregate.stdout.matchAll(/Missing shard artifact:/gu)].length,
+            count,
+        );
+    }
+    assert.equal(
+        evaluate(
+            "db",
+            "DSP_CI_AGGREGATE_ONLY",
+            { ...inputs, "db-shards": 1 },
+            needs,
+        ),
+        "",
+    );
+    assert.equal(
+        evaluate(
+            "db-cache",
+            "if",
+            { ...inputs, "db-shards": 1, "turbo-remote-cache": true },
+            needs,
+        ),
+        true,
+    );
+    needs["tree-proof"].outputs.reused = "true";
+    for (const name of ["plan", "db-plan", "browser", "db"]) {
+        assert.equal(evaluate(name, "if", inputs, needs), false, name);
+    }
+    needs["tree-proof"].outputs.reused = "";
+    inputs["main-tree-skip"] = false;
+    for (const name of ["plan", "db-plan"]) {
+        assert.equal(evaluate(name, "if", inputs, needs), false, name);
+    }
+});
+
+await test("only the Turbo subprocess receives CI cache credentials", () => {
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-cache-env-"));
+    const cwd = workspace.path;
+    const values = {
+        TURBO_API: "fixture-url",
+        TURBO_TEAM: "fixture-team",
+        TURBO_TOKEN: "fixture-write-token",
+        TURBO_REMOTE_CACHE_SIGNATURE_KEY: "fixture-signing-key-with-32-bytes",
+    };
+    writeFileSync(
+        join(cwd, "pnpm"),
+        `#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+const expected = ${JSON.stringify(values)};
+assert.equal(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined);
+assert.equal(process.env.ACTIONS_ID_TOKEN_REQUEST_URL, undefined);
+if (args[0] === "ci:gate") {
+    assert.equal(existsSync(".git/dsp-cache-env"), false);
+    const result = spawnSync(process.execPath, [process.env.CI_SCRIPT, "gate"], { stdio: "inherit" });
+    process.exit(result.status ?? 1);
+}
+const turbo = args[0] === "exec" && args[1] === "turbo";
+for (const [key, value] of Object.entries(expected)) {
+    assert.equal(process.env[key], turbo ? value : undefined, args[0] + ":" + key);
+    assert.equal(process.env["DSP_" + key], undefined, args[0] + ":DSP_" + key);
+}
+if (turbo) {
+    mkdirSync(".turbo/runs", { recursive: true });
+    writeFileSync(".turbo/runs/fixture.json", '{"tasks":[]}');
+    console.log("Summary: .turbo/runs/fixture.json");
+}
+`,
+        { mode: 0o755 },
+    );
+    writeFileSync(join(cwd, "turbo.json"), '{"tasks":{"test:unit":{}}}');
+    const workflow = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const secrets = join(cwd, ".git/dsp-cache-env");
+    mkdirSync(secrets, { recursive: true });
+    for (const [key, value] of Object.entries(values)) {
+        assert.ok(
+            workflow.includes(
+                `secret-name: ${key}\n                  export-type: file\n                  file-output-path: /.git/dsp-cache-env/${key}`,
+            ),
+        );
+        writeFileSync(join(secrets, key), `${key}='${value}'`);
+    }
+    writeFileSync(join(cwd, "bun"), "#!/bin/sh\necho fixture\n", { mode: 0o755 });
+    const script = workflow.match(
+        /^ {14}run: &run-ci-stage \|\n((?:^ {18}.*\n)+)/mu,
+    )?.[1];
+    assert.ok(script);
+    const resolved = script
+        .replace(/\$\{\{ endsWith\(github\.job, '-cache'\) \}\}/gu, "true")
+        .replace(/\$\{\{ job\.services\.(postgres|redis)\.id \}\}/gu, "")
+        .replace(/\$\{\{ github\.event_name.*?\}\}/gu, "local:rw,remote:rw");
+    const envFile = join(cwd, "github-env");
+    writeFileSync(envFile, "");
+    const result = spawnSync("bash", ["-eo", "pipefail", "-c", resolved], {
+        cwd,
+        env: {
+            ...process.env,
+            PATH: `${cwd}:${process.env.PATH}`,
+            CI_SCRIPT: fileURLToPath(ciScript),
+            GITHUB_ACTIONS: "false",
+            GITHUB_EVENT_PATH: "",
+            GITHUB_ENV: envFile,
+            GITHUB_WORKSPACE: cwd,
+            CI_STATIC_ONLY: "",
+            CI_UNIT_SHARDED: "",
+            CI_TREE_PROOF_REQUESTED: "",
+            DSP_CI_TEST_STAGE: "gate",
+            DSP_CI_CACHED_TOOL_MODE: "",
+            ACTIONS_ID_TOKEN_REQUEST_URL: "fixture-oidc-url",
+            ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture-oidc-token",
+            RUNNER_OS: "Linux",
+            RUNNER_ARCH: "ARM64",
+        },
+        encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^Summary: \.turbo\/runs\/fixture\.json$/mu);
+    assert.equal(readFileSync(envFile, "utf8"), "");
+});
+
+await test("DSP uses hosted ARM, product examples use Blacksmith, and reusable jobs use the input", () => {
+    const read = (file) =>
+        readFileSync(
+            new URL(`../.github/workflows/${file}.yml`, import.meta.url),
+            "utf8",
+        );
+    const runners = (workflow) =>
+        [...workflow.matchAll(/^ *runs-on: (.*)$/gmu)].map(
+            ([, runner]) => runner,
+        );
+    for (const workflow of ["reusable-ci", "submit-mimir", "cancel-static-ci"]) {
+        const labels = runners(read(workflow));
+        assert.ok(labels.length);
+        for (const label of labels) assert.equal(label, "${{ inputs.runner }}");
+    }
+    const caller = read("ci");
+    const runner = "ubuntu-24.04-arm";
+    assert.deepEqual(
+        [...caller.matchAll(/^ *runner: (.*)$/gmu)].map(([, label]) => label),
+        [runner, runner],
+    );
+    assert.deepEqual(runners(caller), [runner]);
+    assert.deepEqual(runners(read("ci-label")), [runner]);
+    const docs = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
+    const productRunner = "blacksmith-4vcpu-ubuntu-2404-arm";
+    assert.deepEqual(runners(docs), [productRunner]);
+    assert.deepEqual(
+        [...docs.matchAll(/^ *runner: (.*)$/gmu)].map(([, label]) => label),
+        [productRunner, productRunner, productRunner],
+    );
+});
+
+await test("the split submission validates its trusted source before fetching credentials", () => {
+    const workflow = readFileSync(
+        new URL("../.github/workflows/submit-mimir.yml", import.meta.url),
+        "utf8",
+    );
+    const validation = workflow.match(
+        /Validate trusted submission source and destination[^]*?run: \|\n((?:^ {18}.*\n)+)/mu,
+    );
+    assert.ok(validation);
+    assert.ok(validation.index < workflow.indexOf("Fetch Mimir ingest key"));
+    for (const [repository, expected] of [
+        ["Dusk-Studio/dsp", 0],
+        ["someone-else/dsp", 1],
+    ]) {
+        const result = spawnSync(
+            "bash",
+            ["-eo", "pipefail", "-c", validation[1]],
+            {
+                env: {
+                    ...process.env,
+                    DSP_REPOSITORY: repository,
+                    DSP_SHA: "a".repeat(40),
+                    MIMIR_URL: "",
+                },
+                encoding: "utf8",
+            },
+        );
+        assert.equal(result.status, expected, result.stdout);
+    }
+});
+
+await test("static gate and browser hold a withdrawn lane for cancellation", () => {
+    const workflow = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const browser =
+        workflow.match(/^    browser:\n(?:^ {8}.*\n|^\n)*/m)?.[0] ?? "";
+    assert.match(browser, /^ {12}- \*confirm-static-lane$/m);
+    const step =
+        workflow.match(/^ {12}- &confirm-static-lane\n(?:^ {14}.*\n)+/m)?.[0] ??
+        "";
+    const script = step.split("run: |\n")[1];
+    assert.ok(script, "gate owns the live-label check");
+
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-label-"));
+    writeFileSync(
+        join(workspace.path, "curl"),
+        '#!/bin/sh\nprintf "%s\\n" "$CURRENT_PR"\n',
+        { mode: 0o755 },
+    );
+    writeFileSync(
+        join(workspace.path, "sleep"),
+        '#!/bin/sh\nkill -TERM "$PPID"\n',
+        { mode: 0o755 },
+    );
+    const head = "a".repeat(40);
+    for (const [payload, guard, expected] of [
+        [
+            {
+                state: "open",
+                head: { sha: head },
+                labels: [{ name: "risk:low" }],
+            },
+            "true",
+            0,
+        ],
+        [{ state: "open", head: { sha: head }, labels: [] }, "true", "SIGTERM"],
+        [{ state: "open", head: { sha: head }, labels: [] }, "false", 1],
+        [
+            {
+                state: "open",
+                head: { sha: "b".repeat(40) },
+                labels: [{ name: "risk:low" }],
+            },
+            "true",
+            1,
+        ],
+    ]) {
+        const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+            env: {
+                ...process.env,
+                PATH: `${workspace.path}:${process.env.PATH}`,
+                CURRENT_PR: JSON.stringify(payload),
+                PR_NUMBER: "36",
+                EXPECTED_HEAD: head,
+                DSP_CI_STATIC_CANCEL: guard,
+                GITHUB_STEP_SUMMARY: join(workspace.path, "summary.md"),
+            },
+            encoding: "utf8",
+        });
+        assert.equal(result.signal ?? result.status, expected, result.stderr);
+        if (expected === "SIGTERM") {
+            assert.match(result.stdout, /risk:low was removed.*cancellation/u);
+            assert.doesNotMatch(result.stdout, /::error::/u);
+        }
+    }
+});
+
+await test("the static cancellation job cancels its own run after live label removal", () => {
+    const read = (file) =>
+        readFileSync(
+            new URL(`../.github/workflows/${file}.yml`, import.meta.url),
+            "utf8",
+        );
+    const guard = read("cancel-static-ci");
+    const caller = read("ci");
+    assert.match(caller, /uses: \.\/\.github\/workflows\/cancel-static-ci\.yml/u);
+    assert.match(caller, /pr-ci-cancel-static: true/u);
+    assert.match(guard, /actions: write/u);
+    assert.doesNotMatch(guard, /actions\/checkout/u);
+    const script = guard.split("run: |\n")[1];
+    assert.ok(script);
+
+    using workspace = mkdtempDisposableSync(
+        join(tmpdir(), "dsp-ci-self-cancel-"),
+    );
+    writeFileSync(
+        join(workspace.path, "curl"),
+        `#!/bin/sh
+for url do :; done
+printf '%s\\n' "$url" >> "$REQUESTS"
+case "$url" in
+    */attempts/2/jobs?*) printf '%s\\n' "$JOBS" ;;
+    */pulls/55) printf '%s\\n' "$CURRENT_PR" ;;
+    */actions/runs/123/cancel)
+        case " $* " in
+            *" --request POST "*) printf 202 ;;
+            *) exit 98 ;;
+        esac ;;
+    *) exit 99 ;;
+esac
+`,
+        { mode: 0o755 },
+    );
+    const head = "a".repeat(40);
+    const repo = "Dusk-Studio/dsp";
+    for (const [gate, browser, cancelled] of [
+        ["pending", "success", true],
+        ["success", "skipped", false],
+        ["failure", "pending", false],
+    ]) {
+        const requests = join(workspace.path, "requests");
+        writeFileSync(requests, "");
+        const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+            env: {
+                ...process.env,
+                PATH: `${workspace.path}:${process.env.PATH}`,
+                REQUESTS: requests,
+                JOBS: JSON.stringify({
+                    jobs: [
+                        ["gate", gate],
+                        ["browser", browser],
+                    ].map(([job, conclusion]) => ({
+                        name: `ci / ${job}`,
+                        status:
+                            conclusion === "pending"
+                                ? "in_progress"
+                                : "completed",
+                        conclusion,
+                    })),
+                }),
+                CURRENT_PR: JSON.stringify({
+                    state: "open",
+                    head: { sha: head, repo: { full_name: repo } },
+                    labels: [],
+                }),
+                EXPECTED_HEAD: head,
+                PR_NUMBER: "55",
+                GITHUB_API_URL: "https://api.example.test",
+                GITHUB_REPOSITORY: repo,
+                GITHUB_RUN_ID: "123",
+                GITHUB_RUN_ATTEMPT: "2",
+            },
+            encoding: "utf8",
+            timeout: 5000,
+        });
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(
+            readFileSync(requests, "utf8").includes("/actions/runs/123/cancel"),
+            cancelled,
+        );
+        if (cancelled) assert.match(result.stdout, /risk:low was removed/u);
+    }
+});
+
+await test("a Markdown-only static PR runs quality and a rejected push runs the full gate", () => {
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-static-ci-"));
+    const cwd = workspace.path;
+    const git = (...args) =>
+        execFileSync("git", args, {
+            cwd,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+    git("init");
+    git(
+        "-c",
+        "user.name=DSP",
+        "-c",
+        "user.email=dsp@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Base",
+    );
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(cwd, "README.md"), "# Fixture");
+    git("add", "README.md");
+    git(
+        "-c",
+        "user.name=DSP",
+        "-c",
+        "user.email=dsp@example.test",
+        "commit",
+        "-m",
+        "Document it",
+    );
+    writeFileSync(
+        join(cwd, "event.json"),
+        JSON.stringify({ pull_request: { base: { sha: base } } }),
+    );
+    writeFileSync(
+        join(cwd, "pnpm"),
+        '#!/bin/sh\nprintf "%s\\n" "$1" >> calls\n',
+        { mode: 0o755 },
+    );
+    const result = spawnSync(process.execPath, [ciScript.pathname, "gate"], {
+        cwd,
+        env: {
+            ...process.env,
+            PATH: `${cwd}:${process.env.PATH}`,
+            GITHUB_ACTIONS: "false",
+            GITHUB_EVENT_PATH: join(cwd, "event.json"),
+            CI_STATIC_ONLY: "1",
+            CI_UNIT_SHARDED: "",
+        },
+        encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(cwd, "calls"), "utf8"), "install\nquality\n");
+
+    writeFileSync(join(cwd, "calls"), "");
+    writeFileSync(join(cwd, "event.json"), JSON.stringify({ before: base }));
+    const rejected = spawnSync(process.execPath, [ciScript.pathname, "gate"], {
+        cwd,
+        env: {
+            ...process.env,
+            PATH: `${cwd}:${process.env.PATH}`,
+            GITHUB_ACTIONS: "false",
+            GITHUB_EVENT_PATH: join(cwd, "event.json"),
+            CI_STATIC_ONLY: "",
+            CI_UNIT_SHARDED: "",
+            CI_TREE_PROOF: "rejected",
+        },
+        encoding: "utf8",
+    });
+    assert.equal(rejected.status, 0, rejected.stderr);
+    assert.equal(
+        readFileSync(join(cwd, "calls"), "utf8"),
+        "install\nquality\ntest:unit\n",
+    );
+});
+
+async function runGate(
+    qualityExit,
+    {
+        missingArchive = false,
+        replay = false,
+        reportStatus = 200,
+        rerunGate = false,
+        fullToStatic = false,
+        retryGitHub = false,
+        unwritableSummary = false,
+    } = {},
+) {
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-test-"));
+    const cwd = workspace.path;
+    const git = (...args) => execFileSync("git", args, { cwd, stdio: "ignore" });
+    git("init");
+    git(
+        "-c",
+        "user.name=DSP",
+        "-c",
+        "user.email=dsp@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "Fixture",
+    );
+    cpSync(new URL("../mimir.json", import.meta.url), join(cwd, "mimir.json"));
+
+    const reportId = await Effect.runPromise(
+        Effect.gen(function* () {
+            const writer = yield* openReport({
+                root: cwd,
+                project: "dusk-shared-packages",
+                projectName: "Dusk shared packages",
+                kind: "unit",
+                groups: ["test-effect-unit"],
+                modules: [],
+                files: [],
+                command: "pnpm test:unit",
+            });
+            yield* writer.append({
+                key: "determinism",
+                title: ["uses a deterministic clock"],
+                file: "packages/test-effect/determinism.test.ts",
+                module: "test-effect",
+                attempt: 1,
+                outcome: "passed",
+                durationMs: 1,
+                attachments: [],
+            });
+            yield* writer.close();
+            return writer.id;
+        }).pipe(Effect.provide(NodeServices.layer)),
+    );
+    const bin = join(cwd, "bin");
+    mkdirSync(bin);
+    const pnpm = join(bin, "pnpm");
+    const result = qualityExit
+        ? { error: { code: "EXECUTION_ERROR", message: "tool could not start" } }
+        : passingResult;
+    writeFileSync(
+        pnpm,
+        `#!/bin/sh
+[ -z "$MIMIR_API_KEY" ] || exit 99
+case "$1" in
+    install) exit 0 ;;
+    quality)
+        [ "$2" = "--json-file" ] || exit 98
+        printf '%s' '${JSON.stringify(result)}' > "$3"
+        exit ${qualityExit} ;;
+    test:unit)
+        mv "staged-report" ".reports/${reportId}"
+        ;;
+    *) exit 97 ;;
+esac
+`,
+    );
+    renameSync(join(cwd, ".reports", reportId), join(cwd, "staged-report"));
+    chmodSync(pnpm, 0o755);
+
+    const gate = spawnSync(process.execPath, [ciScript.pathname, "gate"], {
+        cwd,
+        env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            GITHUB_ACTIONS: "false",
+            GITHUB_EVENT_PATH: "",
+            CI_UNIT_SHARDED: "",
+            CI_STATIC_ONLY: "",
+            MIMIR_API_KEY: "",
+        },
+        encoding: "utf8",
+    });
+    assert.equal(gate.status, qualityExit, gate.stderr);
+
+    const archive = join(cwd, "results.zip");
+    writeFileSync(
+        join(cwd, "ci.json"),
+        '{"repository":"other/repository","jobId":999}',
+    );
+    execFileSync(
+        "python3",
+        [
+            "-I",
+            "-m",
+            "zipfile",
+            "-c",
+            archive,
+            "mimir.json",
+            "ci.json",
+            "ci-reports",
+            ".reports",
+        ],
+        { cwd },
+    );
+
+    const configArchive = join(cwd, "config.zip");
+    execFileSync(
+        "python3",
+        ["-I", "-m", "zipfile", "-c", configArchive, "mimir.json"],
+        { cwd },
+    );
+    const expectedArtifact = {
+        name: "Expect Mimir results artifact",
+        conclusion: "success",
+    };
+    // GitHub copied this completed producer into attempt 2 of DSP run 47920107105.
+    const originalBrowserJob = {
+        id: 146980594984,
+        name: "ci / browser-shard (1)",
+        run_id: 123,
+        run_attempt: 1,
+        created_at: "2026-12-07T21:12:06Z",
+        started_at: "2026-12-07T21:12:11Z",
+        completed_at: "2026-12-07T21:13:43Z",
+        runner_id: 1000000319,
+        runner_name: "GitHub Actions 1000000319",
+        steps: [
+            {
+                ...expectedArtifact,
+                started_at: "2026-12-07T21:13:37Z",
+                completed_at: "2026-12-07T21:13:37Z",
+            },
+        ],
+    };
+    const copiedBrowserJob = {
+        ...originalBrowserJob,
+        id: 146985106455,
+        run_attempt: 2,
+        created_at: "2026-12-07T21:18:38Z",
+    };
+    const originalGateJob = {
+        id: 456,
+        name: "ci / gate",
+        run_id: 123,
+        created_at: "2026-12-07T21:11:58Z",
+        started_at: "2026-12-07T21:12:03Z",
+        completed_at: "2026-12-07T21:12:53Z",
+        runner_id: 1000000316,
+        runner_name: "producer-runner",
+        head_sha: "b".repeat(40),
+        steps: [
+            {
+                ...expectedArtifact,
+                started_at: "2026-12-07T21:12:48Z",
+                completed_at: "2026-12-07T21:12:48Z",
+            },
+        ],
+    };
+    const rerunGateJob = {
+        ...originalGateJob,
+        id: 458,
+        created_at: "2026-12-07T21:18:38Z",
+        started_at: "2026-12-07T21:18:43Z",
+        completed_at: "2026-12-07T21:19:33Z",
+        steps: [
+            {
+                ...expectedArtifact,
+                started_at: "2026-12-07T21:19:28Z",
+                completed_at: "2026-12-07T21:19:28Z",
+            },
+        ],
+    };
+    const copiedGateJob = {
+        ...originalGateJob,
+        id: 460,
+        created_at: rerunGateJob.created_at,
+    };
+    const originalDbJob = { ...originalGateJob, id: 457, name: "ci / db" };
+    const currentDbJob = {
+        ...originalDbJob,
+        id: 459,
+        created_at: rerunGateJob.created_at,
+        steps: missingArchive
+            ? originalDbJob.steps
+            : [{ ...expectedArtifact, conclusion: "skipped" }],
+    };
+    const skippedMatrices = fullToStatic
+        ? ["browser", "db", "unit"].map((kind, index) => ({
+              id: 501 + index,
+              name: `ci / (inputs.turbo-remote-cache && ...) && format('${kind}-shard ({0})', matrix.shard)`,
+              run_id: 123,
+              status: "completed",
+              conclusion: "skipped",
+          }))
+        : [];
+    const gateReran = rerunGate || fullToStatic;
+    const gateId = gateReran ? rerunGateJob.id : originalGateJob.id;
+    const gateAttempt = gateReran ? 2 : 1;
+    const pushes = [];
+    const jobAttempts = [];
+    const downloads = [];
+    const retryDelays = [];
+    const listFailures = retryGitHub ? [503, 429, 502] : [];
+    const downloadFailures = retryGitHub ? [429, 500, 503] : [];
+    const key = "test-key-not-for-logs";
+    const receiver = createServer((request, response) => {
+        if (request.method === "GET") {
+            const download = /\/artifacts\/(\d+)\/zip$/u.exec(request.url);
+            if (download) downloads.push(Number(download[1]));
+            if (
+                request.url.startsWith(
+                    "/repos/Dusk-Studio/DSP/actions/runs/123/attempts/2/jobs?",
+                )
+            ) {
+                jobAttempts.push(2);
+                response.end(
+                    JSON.stringify({
+                        jobs: [
+                            gateReran ? rerunGateJob : copiedGateJob,
+                            ...(fullToStatic
+                                ? skippedMatrices
+                                : [copiedBrowserJob, currentDbJob]),
+                            {
+                                id: 789,
+                                name: "ci / Mimir / submit Mimir results",
+                                run_id: 123,
+                            },
+                        ],
+                    }),
+                );
+            } else if (
+                request.url.startsWith(
+                    "/repos/Dusk-Studio/DSP/actions/runs/123/attempts/1/jobs?",
+                )
+            ) {
+                jobAttempts.push(1);
+                response.end(
+                    JSON.stringify({
+                        jobs: [
+                            ...(fullToStatic ? [] : [originalDbJob]),
+                            originalGateJob,
+                            originalBrowserJob,
+                            ...(fullToStatic
+                                ? [
+                                      {
+                                          ...originalBrowserJob,
+                                          id: 201,
+                                          name: "ci / db-shard (1)",
+                                      },
+                                      {
+                                          ...originalBrowserJob,
+                                          id: 202,
+                                          name: "ci / unit-shard (1)",
+                                      },
+                                  ]
+                                : []),
+                            {
+                                id: 453,
+                                name: "other-ci / unit-shard (1)",
+                                run_id: 123,
+                                steps: [expectedArtifact],
+                            },
+                        ],
+                    }),
+                );
+            } else if (
+                request.url.startsWith(
+                    "/repos/Dusk-Studio/DSP/actions/runs/123/artifacts?",
+                )
+            ) {
+                const status = listFailures.shift();
+                if (status) return response.writeHead(status).end();
+                response.end(
+                    JSON.stringify({
+                        artifacts: [
+                            {
+                                id: 10,
+                                name: `dsp-mimir-${gateAttempt}-${gateId}`,
+                                expired: false,
+                            },
+                            { id: 11, name: "dsp-mimir-2-999", expired: false },
+                            {
+                                id: 12,
+                                name: "dsp-mimir-1-146980594984",
+                                expired: false,
+                            },
+                        ],
+                    }),
+                );
+            } else if (
+                request.url === "/repos/Dusk-Studio/DSP/actions/artifacts/10/zip"
+            ) {
+                const status = downloadFailures.shift();
+                if (status) return response.writeHead(status).end();
+                response.end(readFileSync(archive));
+            } else if (
+                request.url === "/repos/Dusk-Studio/DSP/actions/artifacts/12/zip"
+            ) {
+                response.end(readFileSync(configArchive));
+            } else {
+                response.writeHead(404).end();
+            }
+            return;
+        }
+        let body = "";
+        request.setEncoding("utf8");
+        request.on("data", (chunk) => {
+            body += chunk;
+        });
+        request.on("end", () => {
+            pushes.push({
+                path: request.url,
+                key: request.headers["x-api-key"],
+                data: JSON.parse(body),
+            });
+            if (request.url === "/api/reports") {
+                if (reportStatus === 200) {
+                    response.writeHead(200).end('{"attachments":[]}');
+                } else {
+                    response.writeHead(reportStatus).end(
+                        JSON.stringify({
+                            error: `Report uses <invalid kind> (100%)\n${key}`,
+                        }),
+                    );
+                }
+            } else if (qualityExit && pushes.length === 1) {
+                response.writeHead(503).end();
+            } else {
+                response.writeHead(204).end();
+            }
+        });
+    });
+    const previousSummary = process.env.GITHUB_STEP_SUMMARY;
+    const summaryFile = join(cwd, "summary.md");
+    writeFileSync(summaryFile, "");
+    process.env.GITHUB_STEP_SUMMARY = unwritableSummary ? cwd : summaryFile;
+    try {
+        await new Promise((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+        const url = `http://127.0.0.1:${receiver.address().port}`;
+        const options = {
+            github: {
+                api: url,
+                token: "fake-github-token",
+                repository: "Dusk-Studio/DSP",
+                runId: 123,
+                attempt: 2,
+                submissionJobId: 789,
+                branch: "trusted-branch",
+            },
+            destination: { apiKey: key, url },
+            dspPin: "a".repeat(40),
+            waitForGitHubRetry: (delay) => retryDelays.push(delay),
+        };
+        if (missingArchive || reportStatus !== 200) {
+            await assert.rejects(
+                submitMimirRun(options),
+                /Mimir submission failed/u,
+            );
+        } else {
+            await submitMimirRun(options);
+        }
+        if (replay) {
+            await submitMimirRun(options);
+        }
+        assert.deepEqual(
+            pushes.map(({ path }) => path),
+            [
+                "/api/sindri-results",
+                ...(qualityExit ? ["/api/sindri-results"] : []),
+                "/api/reports",
+                ...(reportStatus === 503 ? ["/api/reports", "/api/reports"] : []),
+                ...(replay ? ["/api/sindri-results", "/api/reports"] : []),
+            ],
+        );
+        for (const push of pushes) {
+            assert.equal(push.key, key);
+            assert.ok(
+                Schema.is(
+                    push.path === "/api/reports" ? reportPush : sindriResultsPush,
+                )(push.data),
+            );
+            assert.deepEqual(push.data.ci, {
+                repository: "Dusk-Studio/DSP",
+                runId: 123,
+                attempt: gateAttempt,
+                jobId: gateId,
+                runnerName: "producer-runner",
+                dspPin: "a".repeat(40),
+            });
+        }
+        assert.deepEqual(pushes[0].data.results, result);
+        assert.equal(pushes.at(-1).data.report.id, reportId);
+        assert.equal(pushes.at(-1).data.cases[0].key, "determinism");
+        assert.equal(pushes[0].data.branch, "trusted-branch");
+        assert.equal(pushes[0].data.sha, "b".repeat(40));
+        return {
+            summary: readFileSync(summaryFile, "utf8"),
+            reportId,
+            pushes,
+            retryDelays,
+            jobAttempts,
+            downloads,
+        };
+    } finally {
+        if (previousSummary === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+        else process.env.GITHUB_STEP_SUMMARY = previousSummary;
+        receiver.close();
+    }
+}
+
+await test("failed quality leaves its result and unit reports for retries and archive replays", async () => {
+    const { pushes, summary } = await runGate(2, { replay: true });
+    assert.equal(summary, "");
+    assert.equal(pushes[0].data.submissionId, pushes[1].data.submissionId);
+    assert.equal(pushes[0].data.submissionId, pushes[3].data.submissionId);
+});
+
+await test("a rejected report warns with the HTTP status and API message", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const { reportId, summary } = await runGate(0, { reportStatus: 409 });
+    const prefix = `Mimir: Report ${reportId} for GitHub job 456: HTTP 409: Report uses`;
+    assert.deepEqual(
+        warn.mock.calls.map(({ arguments: args }) => args),
+        [[`::warning::${prefix} <invalid kind> (100%25) ***`]],
+    );
+    assert.equal(summary, `<p>${prefix} &lt;invalid kind&gt; (100%) ***</p>\n`);
+});
+
+await test("GitHub artifact listing and downloading retry transient HTTP errors", async (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { retryDelays, summary } = await runGate(0, { retryGitHub: true });
+    assert.deepEqual(retryDelays, [2_000, 5_000, 10_000, 2_000, 5_000, 10_000]);
+    assert.equal(summary, "");
+    const messages = log.mock.calls.map(({ arguments: [message] }) => message);
+    assert.ok(
+        messages.includes(
+            "Mimir artifact dsp-mimir-1-456: 1 reports found, 1 accepted, Sindri accepted: yes",
+        ),
+    );
+    assert.ok(
+        messages.includes(
+            "Mimir artifact dsp-mimir-1-146980594984: 0 reports found, 0 accepted, Sindri accepted: no",
+        ),
+    );
+    assert.ok(messages.includes("Mimir accepted 1 of 1 artifacts with results"));
+});
+
+await test("a rerun submits the replacement gate archive and uses the original archive for a copied job", async () => {
+    const { pushes, summary, downloads, jobAttempts } = await runGate(0, {
+        rerunGate: true,
+    });
+    assert.equal(summary, "");
+    assert.deepEqual(jobAttempts, [2, 1]);
+    assert.deepEqual(downloads, [10, 12]);
+    assert.deepEqual(
+        pushes.map(({ data }) => [data.ci.attempt, data.ci.jobId]),
+        [
+            [2, 458],
+            [2, 458],
+        ],
+    );
+});
+
+await test("a whole full-to-static rerun submits only current producers", async () => {
+    const { summary, jobAttempts, downloads } = await runGate(0, {
+        fullToStatic: true,
+    });
+    assert.equal(summary, "");
+    assert.deepEqual(jobAttempts, [2]);
+    assert.deepEqual(downloads, [10]);
+});
+
+await test("exhausted report submission retries fail the run after logging archive results", async (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { pushes, summary } = await runGate(0, { reportStatus: 503 });
+    assert.match(summary, /HTTP 503/);
+    assert.equal(pushes.filter(({ path }) => path === "/api/reports").length, 3);
+    const messages = log.mock.calls.map(({ arguments: [message] }) => message);
+    assert.ok(
+        messages.includes(
+            "Mimir artifact dsp-mimir-1-456: 1 reports found, 0 accepted, Sindri accepted: yes",
+        ),
+    );
+    assert.ok(messages.includes("Mimir accepted 0 of 1 artifacts with results"));
+});
+
+await test("a missing producer artifact warns and still delivers the healthy archive", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const { summary, pushes } = await runGate(2, { missingArchive: true });
+    const message = "Mimir: Missing expected artifact dsp-mimir-1-457";
+    assert.deepEqual(
+        warn.mock.calls.map(({ arguments: args }) => args),
+        [[`::warning::${message}`]],
+    );
+    assert.equal(summary, `<p>${message}</p>\n`);
+    assert.equal(pushes.at(-1).data.ci.jobId, 456);
+});
+
+await test("an unwritable summary does not stop delivery of later archives", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const { pushes } = await runGate(2, {
+        missingArchive: true,
+        unwritableSummary: true,
+    });
+    assert.deepEqual(
+        warn.mock.calls.map(({ arguments: args }) => args),
+        [
+            ["::warning::Mimir: Missing expected artifact dsp-mimir-1-457"],
+            ["::warning::Mimir: Could not write job summary"],
+        ],
+    );
+    assert.equal(pushes.at(-1).data.ci.jobId, 456);
+});

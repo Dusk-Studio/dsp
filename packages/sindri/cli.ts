@@ -1,0 +1,162 @@
+#!/usr/bin/env bun
+import { dirname } from "node:path";
+import { parseArgs } from "node:util";
+
+import * as BunRuntime from "@effect/platform-bun/BunRuntime";
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { Cause, Effect, Exit, FileSystem } from "effect";
+
+import { ConfigError, loadSindriConfig } from "./index.ts";
+import { runQuality } from "./quality.ts";
+
+const help = `Usage: sindri quality [--changed [--base <ref>] | --staged] [--json] [--json-file <path>]
+
+Check the Git workspace with Oxfmt, Oxlint, Knip and configured checks.
+--changed  Select changed and untracked paths. The base defaults to HEAD.
+--staged   Select paths staged in Git.
+--json-file <path>  Write the JSON result to a file.`;
+
+class UsageError extends Error {}
+
+function options(args: string[]) {
+    const [command, ...flags] = args;
+    const globalHelp = command === "--help" || command === "-h";
+    if (!globalHelp && command !== "quality")
+        throw new UsageError("Expected sindri quality. Run sindri --help.");
+    const { values } = parseArgs({
+        args: globalHelp ? ["--help"] : flags,
+        options: {
+            json: { type: "boolean" },
+            "json-file": { type: "string" },
+            help: { type: "boolean", short: "h" },
+            changed: { type: "boolean", default: false },
+            staged: { type: "boolean", default: false },
+            base: { type: "string" },
+        },
+    });
+    if (values["json-file"]?.trim() === "")
+        throw new UsageError("--json-file requires a path");
+    return values;
+}
+
+function errorResult(error: { message: string }) {
+    return {
+        error:
+            error instanceof ConfigError
+                ? {
+                      code: error.code,
+                      message: error.message,
+                      file: error.file,
+                      path: error.path,
+                  }
+                : {
+                      code:
+                          error instanceof UsageError
+                              ? "USAGE_ERROR"
+                              : "EXECUTION_ERROR",
+                      message: error.message,
+                  },
+    };
+}
+
+function printReport(report: Effect.Success<ReturnType<typeof runQuality>>) {
+    for (const item of report.diagnostics) {
+        const position =
+            item.column === undefined
+                ? `${item.line}`
+                : `${item.line}:${item.column}`;
+        console.log(
+            `${item.file}:${position} [${item.tool}/${item.rule}] ${item.message}`,
+        );
+        if (item.importChain) console.log(`  ${item.importChain.join(" -> ")}`);
+    }
+    for (const { name, code, output } of report.commandViolations) {
+        console.log(`[${name}/exit] Exited with code ${code}`);
+        if (output) console.log(output);
+    }
+    for (const { tool, message } of report.toolFailures)
+        console.error(`Tool failure [${tool}] ${message}`);
+    console.log(
+        `${report.diagnostics.length + report.commandViolations.length} violations, ${report.toolFailures.length} tool failures`,
+    );
+    console.log(`Ran: ${report.checks.join(", ")}`);
+}
+
+const main = Effect.fnUntraced(function* (args: string[]) {
+    return yield* Effect.gen(function* () {
+        const flags = yield* Effect.try({
+            try: () => options(args),
+            catch: (cause) =>
+                new UsageError(
+                    cause instanceof Error ? cause.message : String(cause),
+                ),
+        });
+        const { changed, staged, base, json, "json-file": jsonFile } = flags;
+        const result = yield* Effect.gen(function* () {
+            if (changed && staged)
+                return yield* Effect.fail(
+                    new UsageError("--changed and --staged cannot be combined"),
+                );
+            if (base !== undefined && !changed)
+                return yield* Effect.fail(
+                    new UsageError("--base requires --changed"),
+                );
+            if (base?.trim() === "")
+                return yield* Effect.fail(
+                    new UsageError("--base requires a ref"),
+                );
+            if (flags.help) return;
+            const context = yield* loadSindriConfig();
+            return yield* runQuality(context, {
+                changed,
+                staged,
+                ...(base === undefined ? {} : { base }),
+            });
+        }).pipe(Effect.catch((error) => Effect.succeed(errorResult(error))));
+        if (result === undefined) {
+            console.log(help);
+            return 0;
+        }
+        if (!json) {
+            if ("error" in result) console.error(result.error.message);
+            else printReport(result);
+        }
+        if (jsonFile !== undefined) {
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.makeDirectory(dirname(jsonFile), { recursive: true });
+            yield* fs.writeFileString(jsonFile, JSON.stringify(result) + "\n");
+        }
+        if (json) console.log(JSON.stringify(result));
+
+        if ("error" in result || result.toolFailures.length > 0) return 2;
+        return result.diagnostics.length > 0 ||
+            result.commandViolations.length > 0
+            ? 1
+            : 0;
+    }).pipe(
+        Effect.catch((error) =>
+            Effect.sync(() => {
+                if (args.includes("--json"))
+                    console.log(JSON.stringify(errorResult(error)));
+                else console.error(error.message);
+                return 2;
+            }),
+        ),
+    );
+});
+
+BunRuntime.runMain(
+    main(process.argv.slice(2)).pipe(Effect.provide(BunServices.layer)),
+    {
+        disableErrorReporting: true,
+        teardown(exit, onExit) {
+            if (Exit.isSuccess(exit))
+                onExit(typeof exit.value === "number" ? exit.value : 2);
+            else if (Cause.hasInterruptsOnly(exit.cause)) onExit(130);
+            else {
+                console.error(Cause.pretty(exit.cause));
+                onExit(2);
+            }
+        },
+    },
+);

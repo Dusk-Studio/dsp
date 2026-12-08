@@ -1,0 +1,72 @@
+name: Submit Mimir results
+
+on:
+    workflow_call:
+        inputs:
+            runner:
+                type: string
+                required: true
+            mimir-url:
+                type: string
+
+permissions:
+    contents: read
+
+jobs:
+    submit:
+        name: submit Mimir results
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        permissions:
+            actions: read
+            contents: read
+            id-token: write
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 20
+        steps:
+            - name: Validate trusted submission source and destination
+              shell: bash
+              env:
+                  DSP_REPOSITORY: ${{ job.workflow_repository }}
+                  DSP_SHA: ${{ job.workflow_sha }}
+                  MIMIR_URL: ${{ inputs.mimir-url }}
+              run: |
+                  if [[ "${DSP_REPOSITORY,,}" != dusk-studio/dsp || ! "$DSP_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                      echo "::error::The Mimir submission job requires a trusted DSP workflow revision."
+                      exit 1
+                  fi
+                  if [[ -n "$MIMIR_URL" && "$MIMIR_URL" != https://mimir.emetaline.com && "$MIMIR_URL" != https://mimir.emetaline.com/ ]]; then
+                      echo "::error::The Mimir ingest key is scoped to https://mimir.emetaline.com."
+                      exit 1
+                  fi
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  repository: Dusk-Studio/dsp
+                  ref: ${{ job.workflow_sha }}
+                  persist-credentials: false
+            - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version-file: package.json
+                  package-manager-cache: false
+            - run: pnpm install --frozen-lockfile --ignore-scripts
+            - name: Fetch Mimir ingest key
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: 22aa3a55-d031-4329-9666-d88e48d28e92
+                  oidc-audience: infisical-ci
+                  project-slug: infra
+                  env-slug: prod
+                  secret-name: MIMIR_CI_INGEST_KEY
+                  include-imports: "false"
+            - name: Submit archived results
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  DSP_SUBMISSION_JOB_ID: ${{ job.check_run_id }}
+                  DSP_PIN: ${{ job.workflow_sha }}
+              run: |
+                  export MIMIR_API_KEY="${MIMIR_CI_INGEST_KEY:?Mimir ingest key missing}"
+                  unset MIMIR_CI_INGEST_KEY
+                  node scripts/ci-mimir.mjs

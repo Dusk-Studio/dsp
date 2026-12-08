@@ -1,0 +1,9 @@
+import { createServer } from "vite";
+
+const server = await createServer({
+    cacheDir: ".vite",
+    server: { host: "127.0.0.1", port: 0 },
+});
+await server.listen();
+const address = server.httpServer.address();
+process.send(`http://127.0.0.1:${address.port}`);

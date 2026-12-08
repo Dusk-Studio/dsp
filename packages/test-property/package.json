@@ -1,0 +1,24 @@
+{
+    "name": "@dusk/test-property",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./index.ts",
+        "./probe": "./probe.ts"
+    },
+    "scripts": {
+        "check": "tsc --noEmit",
+        "test:unit": "vitest run --config vitest.unit.config.ts",
+        "test:db": "NODE_ENV=test vitest run --config vitest.db.config.ts"
+    },
+    "dependencies": {
+        "effect": "catalog:",
+        "fast-check": "catalog:"
+    },
+    "devDependencies": {
+        "@dusk/test-db": "workspace:*",
+        "@typescript/native": "catalog:",
+        "vite": "catalog:",
+        "vitest": "catalog:"
+    }
+}

@@ -1,0 +1,266 @@
+# Sindri
+
+`@dusk/sindri` runs the product's quality gate: `sindri quality`. It runs the product's own oxfmt, oxlint and Knip config, Sindri's import-graph checks and the product's commands, then applies counted exceptions and reports one result.
+
+Sindri ships no lint rules, formatter settings, Knip config or tsconfig. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the oxfmt, oxlint (with the type-aware backend) and Knip binaries it runs.
+
+## Setup
+
+Mount the shared packages as described in the [root README](../../README.md), then:
+
+```sh
+pnpm add -Dw '@dusk/sindri@workspace:*'
+```
+
+Add a root script `"quality": "sindri quality"`. With Turborepo, register `"//#quality": { "cache": false }`. Never make a command in `quality.commands` call `sindri quality`, because that recurses.
+
+For a pre-commit hook, put `pnpm exec sindri quality --staged` in an executable `.githooks/pre-commit` and add `git config core.hooksPath .githooks` to the product's `prepare` script.
+
+## Config
+
+Sindri imports `sindri.config.ts` from the Git root, even when run from a nested directory.
+
+```ts
+import { defineSindriConfig } from "@dusk/sindri";
+
+export default defineSindriConfig({
+    project: { name: "my-product" },
+    source: {
+        // Ordered from highest to lowest. Same-layer imports are allowed.
+        layers: [
+            { name: "transport", files: ["apps/**"] },
+            { name: "modules", files: ["packages/logic/modules/**"] },
+            { name: "domains", files: ["packages/logic/domains/**"] },
+            { name: "core", files: ["packages/logic/core/**"] },
+        ],
+        owners: ["packages/logic/domains/*", "packages/logic/modules/*"],
+        restricted: [{ module: "$env/**", allow: ["packages/settings/**"] }],
+        generated: ["packages/dusk-shared/**", "**/.svelte-kit/**"],
+        exports: true,
+    },
+    quality: {
+        commands: [
+            {
+                name: "typecheck",
+                command: ["pnpm", "exec", "tsc", "--noEmit", "--pretty", "false"],
+                format: "tsc",
+            },
+            {
+                name: "svelte-check",
+                command: [
+                    "pnpm",
+                    "--filter",
+                    "app",
+                    "exec",
+                    "svelte-check",
+                    "--output",
+                    "machine-verbose",
+                ],
+                format: "svelte-check",
+            },
+        ],
+        exceptions: [
+            {
+                rule: "oxlint/typescript/no-unsafe-type-assertion",
+                files: { "src/codec.ts": 2 },
+                reason: "Runtime boundary decoded by the caller.",
+            },
+        ],
+    },
+});
+```
+
+`project.name` is required. `source` and `quality` are optional. Unknown keys fail.
+
+### `source`: import-graph checks
+
+The graph checks run only when `source` sets `layers`, `owners`, `restricted` or `exports: true`. Paths are repository-relative globs. Sindri parses imports with `oxc-parser` and resolves them with `oxc-resolver`, so tsconfig path aliases and package `exports` resolve the way the build does.
+
+| Setting      | Finding                    | Rule                                                                                                                                                                                                            |
+| ------------ | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `layers`     | `sindri/layer-direction`   | A file may import its own layer or a lower one. `mayImport` lists higher layers a layer may also import. A test file may import any layer inside its own package. A file matching two layers is a config error. |
+| `owners`     | `sindri/owner-cycle`       | Each directory matching a glob is an owner. Sindri flags every import that joins a cycle between owners, at its own line. A file inside two owners is a config error.                                           |
+| `restricted` | `sindri/restricted-module` | Only files matching `allow` may import a module matching `module`.                                                                                                                                              |
+| `exports`    | `sindri/exports`           | An import into another workspace package must go through that package's `exports` map.                                                                                                                          |
+
+`generated` lists files the graph checks skip. Sindri reads no imports from them, and the layer, owner and exports checks ignore imports into them.
+
+### `quality.commands`
+
+Each entry has a `name` and a `command` argument array. Sindri runs each command once from the Git root, with no shell, in every mode. A nonzero exit is a violation reported as `[<name>/exit]`. Put typechecks, `svelte-check`, `astro check` and code generation checks here.
+
+An optional `format` parses file diagnostics from failed commands. Set `format: "tsc"` with `tsc --pretty false` and run the compiler from the Git root so relative paths resolve correctly. Set `format: "svelte-check"` with `svelte-check --output machine-verbose`. Sindri resolves its paths against the workspace in the output. The command keeps control of its exit code, including whether warnings fail the check.
+
+Each parsed diagnostic uses the configured command name as `tool`, the checker code as `rule` (`error` or `warning` when Svelte provides no code), a repository-relative `file`, and one-based `line` and `column`. Output not represented as diagnostics stays on the command violation. Without a format, the violation carries raw stdout followed by stderr. Violation output is capped at 64 KiB of UTF-8, including the truncation marker.
+
+Commands always check the whole product, even in `--changed` and `--staged` runs, and exceptions cannot cover them.
+
+### `quality.exceptions`
+
+An exception is `{ rule, files, reason }`. `rule` is the finding's `tool/rule`, such as `oxlint/eslint/no-restricted-imports`, `knip/exports` or `sindri/layer-direction`. `files` maps exact repository-relative paths to the number of findings allowed in that file. Globs, absolute paths, `.` and `..` segments, empty maps and zero counts are config errors.
+
+The count must match exactly:
+
+- More findings than the count reports every finding for that rule and file, because Sindri cannot tell which ones are new.
+- Fewer findings reports `sindri/exception-count`. Lower the count in the change that removes findings, and remove a file once it reaches zero.
+
+Sindri skips the count check for a tool that failed in that run.
+
+## Lint rules belong to the product
+
+Products declare bans in their own `.oxlintrc.json` with `no-restricted-imports`. For example, ban Zod everywhere and the OpenTelemetry SDK outside the observability package:
+
+```json
+{
+    "options": { "typeAware": true },
+    "rules": {
+        "no-restricted-imports": [
+            "error",
+            {
+                "paths": [{ "name": "zod", "message": "Use effect/Schema." }],
+                "patterns": [
+                    { "group": ["zod/*"], "message": "Use effect/Schema." },
+                    {
+                        "group": [
+                            "@opentelemetry/sdk-*",
+                            "@opentelemetry/auto-instrumentations-*"
+                        ],
+                        "message": "Only packages/observability boots the SDK."
+                    }
+                ]
+            }
+        ]
+    },
+    "overrides": [
+        {
+            "files": ["packages/observability/**"],
+            "rules": {
+                "no-restricted-imports": [
+                    "error",
+                    {
+                        "paths": [
+                            { "name": "zod", "message": "Use effect/Schema." }
+                        ],
+                        "patterns": [
+                            {
+                                "group": ["zod/*"],
+                                "message": "Use effect/Schema."
+                            }
+                        ]
+                    }
+                ]
+            }
+        }
+    ]
+}
+```
+
+These findings report as `oxlint/eslint/no-restricted-imports`. Type-aware rules such as `typescript/no-unsafe-type-assertion` need `"typeAware": true` in the same file.
+
+## Run
+
+```sh
+pnpm exec sindri quality
+pnpm exec sindri quality --changed --base main
+pnpm exec sindri quality --staged --json
+pnpm exec sindri quality --json-file .reports/sindri.json
+```
+
+| Mode           | Selected files                                                        |
+| -------------- | --------------------------------------------------------------------- |
+| full (no flag) | Every tracked and untracked, non-ignored file                         |
+| `--changed`    | Files changed against `--base` (default `HEAD`), plus untracked files |
+| `--staged`     | Files staged in the Git index                                         |
+
+Every mode runs every tool on the whole workspace. Selection filters findings from Oxfmt, Oxlint, Knip and the import graph after exceptions apply. Command diagnostics still report across the whole workspace, and a broken tool config fails a partial run. Sindri ignores `node_modules` and `.codex` directories.
+
+`--changed` and `--staged` cannot be combined. `--base` requires `--changed`. Staged mode reads files from the working tree, so unstaged edits to a staged file are checked as they stand on disk.
+
+## Output and exit codes
+
+Human output prints `file:line [tool/rule] message` with a column when available, an import chain for graph findings, command violations, tool failures on stderr, a count line and the checks that ran.
+
+`--json-file <path>` writes the same report or error document as `--json` and keeps the normal human logs. Once Sindri has parsed the flags, errors such as conflicting modes also go to the requested file. Relative paths start at the invocation directory. Sindri creates missing parent directories and overwrites the file. The flags can be combined to write JSON to both the file and stdout. A write failure exits 2.
+
+`--json` prints one document to stdout:
+
+```json
+{
+    "diagnostics": [
+        {
+            "checkKey": "builtin:sindri",
+            "tool": "sindri",
+            "rule": "layer-direction",
+            "file": "packages/logic/core/example.ts",
+            "line": 1,
+            "message": "core may not import modules",
+            "importChain": [
+                "packages/logic/core/example.ts",
+                "packages/logic/modules/example.ts"
+            ]
+        }
+    ],
+    "commandViolations": [
+        {
+            "checkKey": "command:ef9b0873702ba8b5823e4d1017a704f25a384ca350bb93441e7ed1ba1396a2a3:1",
+            "name": "typecheck",
+            "code": 2,
+            "output": "..."
+        }
+    ],
+    "toolFailures": [],
+    "exceptionCount": 1,
+    "checks": ["oxfmt", "oxlint", "knip", "sindri", "typecheck"],
+    "checkRuns": [
+        {
+            "checkKey": "builtin:oxfmt",
+            "name": "oxfmt",
+            "startedAt": "2026-12-06T08:00:00.001Z",
+            "finishedAt": "2026-12-06T08:00:00.050Z"
+        },
+        {
+            "checkKey": "builtin:oxlint",
+            "name": "oxlint",
+            "startedAt": "2026-12-06T08:00:00.001Z",
+            "finishedAt": "2026-12-06T08:00:00.078Z"
+        },
+        {
+            "checkKey": "builtin:knip",
+            "name": "knip",
+            "startedAt": "2026-12-06T08:00:00.001Z",
+            "finishedAt": "2026-12-06T08:00:00.400Z"
+        },
+        {
+            "checkKey": "builtin:sindri",
+            "name": "sindri",
+            "startedAt": "2026-12-06T08:00:00.001Z",
+            "finishedAt": "2026-12-06T08:00:00.452Z"
+        },
+        {
+            "checkKey": "command:ef9b0873702ba8b5823e4d1017a704f25a384ca350bb93441e7ed1ba1396a2a3:1",
+            "name": "typecheck",
+            "startedAt": "2026-12-06T08:00:00.050Z",
+            "finishedAt": "2026-12-06T08:00:00.451Z"
+        }
+    ]
+}
+```
+
+`checkRuns` lists every check that ran, including passing checks and checks that failed to start. Each has a unique, nonempty `checkKey` and a display `name`. Diagnostics, command violations and tool failures each carry the producing check's `checkKey`. Counted-exception findings belong to `builtin:sindri`, which also covers graph findings. Evaluating exceptions adds that check to `checkRuns` even when graph checks are disabled. The legacy `checks` array remains the display list printed by the CLI.
+
+Each check has `startedAt` and `finishedAt` in UTC ISO 8601 with millisecond precision. Timing starts when Sindri begins the check, including a failed launch attempt, and ends when it has the result or tool failure. With both graph checks and counted exceptions enabled, `builtin:sindri` spans from the start of the graph check through exception evaluation. With only one enabled, it records that phase alone.
+
+Treat keys as opaque strings. Built-in keys are `builtin:<name>`. Command keys are `command:<sha256>:<occurrence>`. Sindri hashes the JSON array of the configured name, argument array and format, with `null` for an omitted format. The one-based occurrence separates identical entries. Moving a distinct entry, changing the run mode or repeating the run keeps its key. Changing the name, arguments or format gives a command a new key.
+
+| Exit | Meaning                                                                                      |
+| ---- | -------------------------------------------------------------------------------------------- |
+| 0    | Clean, or `--help`                                                                           |
+| 1    | Findings or command violations                                                               |
+| 2    | A tool failure, a config error, a usage error or a crash. A tool failure wins over findings. |
+| 130  | Interrupted by SIGINT or SIGTERM                                                             |
+
+A tool failure means a tool exited unexpectedly or printed a report Sindri could not decode, such as an invalid `.oxlintrc.json`. On exit 2 without a report, `--json` prints `{ "error": { "code", "message", "file"?, "path"? } }`. `code` is `CONFIG_ERROR`, `USAGE_ERROR` or `EXECUTION_ERROR`. A config error names the config file and the field path, such as `<root>/sindri.config.ts:quality.exceptions[0].files: expected at least one counted file`.
+
+## API
+
+`defineSindriConfig(config)` types a config file. `loadSindriConfig(start?)` finds and validates the Git root's config and yields `{ root, file, config }`. `validateSindriConfig(value, file)` validates an in-memory value. Both fail with `ConfigError`. `SindriConfig` is the authoring type. `ValidatedSindriConfig` and `SindriContext` carry decoded defaults.

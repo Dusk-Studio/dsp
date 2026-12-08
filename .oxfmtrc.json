@@ -1,0 +1,15 @@
+{
+    "$schema": "./node_modules/oxfmt/configuration_schema.json",
+    "arrowParens": "always",
+    "singleQuote": false,
+    "jsxSingleQuote": false,
+    "semi": true,
+    "trailingComma": "all",
+    "printWidth": 82,
+    "tabWidth": 4,
+    "useTabs": false,
+    "sortImports": {
+        "order": "asc"
+    },
+    "ignorePatterns": ["node_modules/*", "dist/*", "build/*"]
+}

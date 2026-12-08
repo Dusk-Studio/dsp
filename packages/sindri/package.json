@@ -1,0 +1,42 @@
+{
+    "name": "@dusk/sindri",
+    "private": true,
+    "bin": {
+        "sindri": "./cli.ts"
+    },
+    "type": "module",
+    "exports": {
+        ".": "./index.ts"
+    },
+    "scripts": {
+        "check": "tsc --noEmit",
+        "test:unit": "vitest run"
+    },
+    "dependencies": {
+        "@effect/platform-bun": "catalog:",
+        "effect": "catalog:",
+        "get-tsconfig": "catalog:",
+        "knip": "catalog:",
+        "oxc-parser": "catalog:",
+        "oxc-resolver": "catalog:",
+        "oxfmt": "catalog:",
+        "oxlint": "catalog:",
+        "oxlint-tsgolint": "catalog:",
+        "picomatch": "catalog:"
+    },
+    "devDependencies": {
+        "@types/bun": "catalog:",
+        "@types/picomatch": "catalog:",
+        "@typescript/native": "catalog:",
+        "svelte": "catalog:",
+        "vitest": "catalog:"
+    },
+    "peerDependencies": {
+        "svelte": "^5.0.0"
+    },
+    "peerDependenciesMeta": {
+        "svelte": {
+            "optional": true
+        }
+    }
+}

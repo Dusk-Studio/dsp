@@ -1,0 +1,65 @@
+name: Cancel obsolete static CI
+
+on:
+    workflow_call:
+        inputs:
+            runner:
+                type: string
+                required: true
+
+permissions: {}
+
+jobs:
+    cancel:
+        name: Cancel obsolete static CI
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 60
+        permissions:
+            actions: write
+            pull-requests: read
+        steps:
+            - name: Watch the static lane for label removal
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+              run: |
+                  api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+                  run="$api/actions/runs/$GITHUB_RUN_ID"
+                  headers=(--header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json")
+                  get() {
+                      curl --fail --silent --show-error --retry 2 --max-time 10 "${headers[@]}" "$1"
+                  }
+                  while true; do
+                      jobs=$(get "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100")
+                      if jq -e '
+                          [.jobs[] | select(.name == "ci / gate" or .name == "ci / browser")] |
+                          any(.[]; .conclusion == "failure") or
+                          (length == 2 and all(.[]; .status == "completed"))
+                      ' <<< "$jobs" >/dev/null; then
+                          exit 0
+                      fi
+                      pr=$(get "$api/pulls/$PR_NUMBER")
+                      state=$(jq -er --arg head "$EXPECTED_HEAD" --arg repo "$GITHUB_REPOSITORY" '
+                          if .state != "open" or .head.sha != $head or .head.repo.full_name != $repo
+                          then "superseded"
+                          elif (.labels | type) != "array" then error("Missing PR labels")
+                          elif any(.labels[]; .name == "risk:low") then "static"
+                          else "withdrawn" end
+                      ' <<< "$pr")
+                      case "$state" in
+                          superseded) exit 0 ;;
+                          withdrawn)
+                              echo "risk:low was removed from PR #$PR_NUMBER. Cancelling obsolete static attempt $GITHUB_RUN_ATTEMPT."
+                              status=$(curl --silent --show-error --retry 2 --max-time 10 "${headers[@]}" \
+                                  --output /dev/null --write-out '%{http_code}' --request POST "$run/cancel")
+                              case "$status" in
+                                  202|409) exit 0 ;;
+                                  *) echo "::error::Could not cancel static CI (HTTP $status)."; exit 1 ;;
+                              esac
+                              ;;
+                      esac
+                      sleep 5
+                  done

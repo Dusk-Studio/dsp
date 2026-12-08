@@ -1,0 +1,24 @@
+{
+    "options": {
+        "typeAware": true
+    },
+    "rules": {
+        "typescript/no-floating-promises": "error",
+        "typescript/no-misused-promises": "error",
+        "eslint/no-restricted-imports": [
+            "error",
+            {
+                "paths": [
+                    {
+                        "name": "@effect/platform-node",
+                        "message": "Import the module you use, such as @effect/platform-node/NodeServices. The barrel loads every module, including NodeRedis, which needs redis installed."
+                    },
+                    {
+                        "name": "@effect/platform-bun",
+                        "message": "Import the module you use, such as @effect/platform-bun/BunServices. The barrel loads every module, including BunRedis."
+                    }
+                ]
+            }
+        ]
+    }
+}

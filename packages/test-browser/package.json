@@ -1,0 +1,44 @@
+{
+    "name": "@dusk/test-browser",
+    "private": true,
+    "type": "module",
+    "exports": {
+        "./request": "./request.ts",
+        "./cookies": "./cookies.ts",
+        "./totp": "./totp.ts",
+        "./fakes": "./fakes.ts",
+        "./sveltekit": "./sveltekit.ts",
+        "./remotes": "./remotes.ts"
+    },
+    "scripts": {
+        "check": "tsc --noEmit",
+        "test:unit": "vitest run --config vitest.unit.config.ts"
+    },
+    "dependencies": {
+        "@effect/platform-node": "catalog:",
+        "cookie": "catalog:",
+        "effect": "catalog:"
+    },
+    "devDependencies": {
+        "@aws-sdk/client-s3": "catalog:",
+        "@playwright/test": "catalog:",
+        "@sveltejs/kit": "catalog:",
+        "@sveltejs/vite-plugin-svelte": "catalog:",
+        "@typescript/native": "catalog:",
+        "svelte": "catalog:",
+        "vite": "catalog:",
+        "vitest": "catalog:"
+    },
+    "peerDependencies": {
+        "@playwright/test": "^1.64.0",
+        "@sveltejs/kit": "^2.55.0"
+    },
+    "peerDependenciesMeta": {
+        "@playwright/test": {
+            "optional": true
+        },
+        "@sveltejs/kit": {
+            "optional": true
+        }
+    }
+}

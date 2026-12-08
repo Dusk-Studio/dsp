@@ -1,0 +1,76 @@
+{
+    "$schema": "https://turborepo.com/schema.json",
+    "tasks": {
+        "check": {
+            "dependsOn": ["^check"],
+            "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tsconfig.json"]
+        },
+        "test:unit": {
+            "cache": false,
+            "dependsOn": ["^test-inputs", "@dusk/test-reporters#test-inputs"],
+            "inputs": [
+                "$TURBO_DEFAULT$",
+                "$TURBO_ROOT$/tsconfig.json",
+                "$TURBO_ROOT$/pnpm-workspace.yaml",
+                "$TURBO_ROOT$/mimir.json",
+                "$TURBO_ROOT$/scripts/ci.mjs",
+                "$TURBO_ROOT$/scripts/ci-turbo.mjs",
+                "$TURBO_ROOT$/scripts/ci-reporter.mjs"
+            ],
+            "env": ["NODE_ENV", "CI", "TZ", "DSP_CI_TEST_RUNTIME"],
+            "outputs": []
+        },
+        "test:browser": {
+            "cache": false,
+            "dependsOn": ["^test-inputs", "@dusk/test-reporters#test-inputs"],
+            "inputs": [
+                "$TURBO_DEFAULT$",
+                "$TURBO_ROOT$/tsconfig.json",
+                "$TURBO_ROOT$/pnpm-workspace.yaml",
+                "$TURBO_ROOT$/mimir.json",
+                "$TURBO_ROOT$/scripts/ci.mjs",
+                "$TURBO_ROOT$/scripts/ci-turbo.mjs",
+                "$TURBO_ROOT$/scripts/ci-reporter.mjs"
+            ],
+            "env": [
+                "NODE_ENV",
+                "CI",
+                "TZ",
+                "DSP_CI_TEST_RUNTIME",
+                "PLAYWRIGHT_BROWSERS_PATH",
+                "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"
+            ],
+            "outputs": []
+        },
+        "test:db": {
+            "cache": false,
+            "passThroughEnv": ["TEST_DATABASE_URL", "REDIS_URL"],
+            "dependsOn": ["^test-inputs", "@dusk/test-reporters#test-inputs"],
+            "inputs": [
+                "$TURBO_DEFAULT$",
+                "$TURBO_ROOT$/tsconfig.json",
+                "$TURBO_ROOT$/pnpm-workspace.yaml",
+                "$TURBO_ROOT$/mimir.json",
+                "$TURBO_ROOT$/scripts/ci.mjs",
+                "$TURBO_ROOT$/scripts/ci-turbo.mjs",
+                "$TURBO_ROOT$/scripts/ci-reporter.mjs"
+            ],
+            "env": [
+                "NODE_ENV",
+                "CI",
+                "TZ",
+                "DSP_CI_TEST_RUNTIME",
+                "TEST_DB_LANE",
+                "DSP_CI_DB_TARGETS"
+            ],
+            "outputs": []
+        },
+        "//#quality": {
+            "cache": false
+        },
+        "test-inputs": {
+            "dependsOn": ["^test-inputs"],
+            "cache": false
+        }
+    }
+}

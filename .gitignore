@@ -1,0 +1,11 @@
+node_modules/
+.turbo/
+coverage/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.artifacts/
+.reports/
+ci-reports/

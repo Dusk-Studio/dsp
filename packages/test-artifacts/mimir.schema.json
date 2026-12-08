@@ -1,0 +1,49 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Mimir project config",
+    "description": "Group names and module ids must be unique. The runtime codec checks uniqueness.",
+    "type": "object",
+    "properties": {
+        "$schema": { "type": "string" },
+        "project": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "groups": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/group" },
+            "minItems": 1
+        },
+        "modules": { "type": "array", "items": { "$ref": "#/$defs/module" } }
+    },
+    "required": ["project", "name", "groups", "modules"],
+    "additionalProperties": false,
+    "$defs": {
+        "group": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "minLength": 1 },
+                "kind": { "type": "string", "enum": ["unit", "db", "browser"] }
+            },
+            "required": ["name", "kind"],
+            "additionalProperties": false
+        },
+        "module": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[a-z0-9][a-z0-9-]*$",
+                    "allOf": [{ "pattern": "^(?!other$)" }]
+                },
+                "name": { "type": "string", "minLength": 1 },
+                "globs": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 },
+                    "minItems": 1
+                }
+            },
+            "required": ["id", "name", "globs"],
+            "additionalProperties": false
+        }
+    }
+}

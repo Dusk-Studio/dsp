@@ -1,0 +1,7 @@
+import { query } from "$app/server";
+
+export const read = query("unchecked", (input) => ({
+    input,
+    date: new Date("2026-01-01"),
+    amount: 42n,
+}));

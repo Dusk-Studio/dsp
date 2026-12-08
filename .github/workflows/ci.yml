@@ -1,0 +1,80 @@
+name: CI
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
+    schedule:
+        - cron: "37 2 * * *"
+    push:
+        branches: [main]
+
+permissions:
+    contents: read
+
+jobs:
+    lane:
+        name: Read PR lane
+        if: github.event_name == 'pull_request'
+        permissions:
+            pull-requests: read
+        runs-on: ubuntu-24.04-arm
+        timeout-minutes: 2
+        outputs:
+            lane: ${{ steps.select.outputs.lane }}
+        steps:
+            - name: Read live PR labels
+              id: select
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+              run: |
+                  pr=$(curl --fail --silent --show-error --retry 2 --max-time 10 \
+                      --header "Authorization: Bearer $GH_TOKEN" \
+                      --header "Accept: application/vnd.github+json" \
+                      "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+                  lane=$(jq -er --arg head "$EXPECTED_HEAD" --arg repo "$GITHUB_REPOSITORY" '
+                      select(.state == "open" and .head.sha == $head and (.labels | type == "array")) |
+                      if .head.repo.full_name == $repo and any(.labels[]; .name == "risk:low")
+                      then "static" else "full" end
+                  ' <<< "$pr")
+                  echo "lane=$lane" >> "$GITHUB_OUTPUT"
+            - name: Select static lane
+              if: steps.select.outputs.lane == 'static'
+              run: echo "Live label selection calls for static checks."
+            - name: Select full lane
+              if: steps.select.outputs.lane == 'full'
+              run: echo "Live label selection calls for full CI."
+
+    static-cancel:
+        needs: lane
+        if: needs.lane.outputs.lane == 'static'
+        permissions:
+            actions: write
+            pull-requests: read
+        uses: ./.github/workflows/cancel-static-ci.yml
+        with:
+            runner: ubuntu-24.04-arm
+
+    ci:
+        needs: lane
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.lane.result == 'success') }}
+        concurrency:
+            group: ci-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && format('pr-{0}{1}', github.event.pull_request.number, needs.lane.outputs.lane == 'static' && '-static' || '') || format('run-{0}', github.run_id) }}
+            cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+        permissions:
+            actions: read
+            contents: read
+            id-token: write
+            pull-requests: read
+        uses: ./.github/workflows/reusable-ci.yml
+        with:
+            runner: ubuntu-24.04-arm
+            pr-ci-lane: ${{ needs.lane.outputs.lane || 'full' }}
+            pr-ci-cancel-static: true
+            postgres: true
+            browser-shards: 1
+            unit-shards: 1
+            db-shards: 1
+            mimir-url: ${{ vars.MIMIR_URL }}

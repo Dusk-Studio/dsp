@@ -1,0 +1,9 @@
+<script>
+    import { read } from '../lib/calls.remote.js';
+
+    const result = read({ text: "hello" });
+</script>
+
+{#await result then item}
+    <output>{item.input.text}</output>
+{/await}

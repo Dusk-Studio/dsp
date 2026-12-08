@@ -1,0 +1,41 @@
+{
+    "name": "@dusk/test-reporters",
+    "private": true,
+    "type": "module",
+    "exports": {
+        "./vitest": "./vitest.ts",
+        "./playwright": "./playwright.ts",
+        "./journey": "./journey.ts"
+    },
+    "scripts": {
+        "check": "tsc --noEmit",
+        "test:unit": "vitest run --config vitest.unit.config.ts",
+        "test:browser": "playwright install --with-deps chromium && pnpm test:unit"
+    },
+    "dependencies": {
+        "@dusk/test-artifacts": "workspace:*",
+        "@effect/platform-node": "catalog:",
+        "effect": "catalog:",
+        "picomatch": "catalog:"
+    },
+    "devDependencies": {
+        "@playwright/test": "catalog:",
+        "@types/picomatch": "catalog:",
+        "@typescript/native": "catalog:",
+        "@vitest/coverage-v8": "catalog:",
+        "vite": "catalog:",
+        "vitest": "catalog:"
+    },
+    "peerDependencies": {
+        "@playwright/test": "^1.64.0",
+        "vitest": "^5.1.1"
+    },
+    "peerDependenciesMeta": {
+        "vitest": {
+            "optional": true
+        },
+        "@playwright/test": {
+            "optional": true
+        }
+    }
+}

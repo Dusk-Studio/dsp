@@ -1,0 +1,89 @@
+{
+    "$schema": "./packages/test-artifacts/mimir.schema.json",
+    "project": "dusk-shared-packages",
+    "name": "Dusk shared packages",
+    "groups": [
+        {
+            "name": "sindri-unit",
+            "kind": "unit"
+        },
+        {
+            "name": "test-artifacts-unit",
+            "kind": "unit"
+        },
+        {
+            "name": "test-browser-unit",
+            "kind": "unit"
+        },
+        {
+            "name": "test-db-unit",
+            "kind": "unit"
+        },
+        {
+            "name": "test-effect-unit",
+            "kind": "unit"
+        },
+        {
+            "name": "test-property-unit",
+            "kind": "unit"
+        },
+        {
+            "name": "drizzle-effect-db",
+            "kind": "db"
+        },
+        {
+            "name": "test-db-db",
+            "kind": "db"
+        },
+        {
+            "name": "test-property-db",
+            "kind": "db"
+        },
+        {
+            "name": "test-reporters-browser",
+            "kind": "browser"
+        }
+    ],
+    "modules": [
+        {
+            "id": "drizzle-effect",
+            "name": "drizzle-effect",
+            "globs": ["packages/drizzle-effect/**"]
+        },
+        {
+            "id": "sindri",
+            "name": "sindri",
+            "globs": ["packages/sindri/**"]
+        },
+        {
+            "id": "test-artifacts",
+            "name": "test-artifacts",
+            "globs": ["packages/test-artifacts/**"]
+        },
+        {
+            "id": "test-browser",
+            "name": "test-browser",
+            "globs": ["packages/test-browser/**"]
+        },
+        {
+            "id": "test-db",
+            "name": "test-db",
+            "globs": ["packages/test-db/**"]
+        },
+        {
+            "id": "test-effect",
+            "name": "test-effect",
+            "globs": ["packages/test-effect/**"]
+        },
+        {
+            "id": "test-property",
+            "name": "test-property",
+            "globs": ["packages/test-property/**"]
+        },
+        {
+            "id": "test-reporters",
+            "name": "test-reporters",
+            "globs": ["packages/test-reporters/**"]
+        }
+    ]
+}

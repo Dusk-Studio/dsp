@@ -1,0 +1,31 @@
+{
+    "name": "@dusk/test-db",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./index.ts",
+        "./vitest": "./vitest.ts",
+        "./global-setup": "./global-setup.ts",
+        "./setup": "./setup.ts",
+        "./worker": "./worker.ts"
+    },
+    "scripts": {
+        "check": "tsc --noEmit",
+        "test:unit": "vitest run --config vitest.unit.config.ts",
+        "test:db": "NODE_ENV=test vitest run --config vitest.db.config.ts"
+    },
+    "dependencies": {
+        "effect": "catalog:",
+        "pg": "catalog:"
+    },
+    "devDependencies": {
+        "@types/pg": "catalog:",
+        "@typescript/native": "catalog:",
+        "vite": "catalog:",
+        "vitest": "catalog:"
+    },
+    "peerDependencies": {
+        "vite": "^8.0.0",
+        "vitest": "5.1.1"
+    }
+}

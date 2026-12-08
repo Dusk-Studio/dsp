@@ -1,0 +1,34 @@
+{
+    "name": "@dusk/shared-packages",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "ci:gate": "node scripts/ci.mjs gate",
+        "ci:unit": "node scripts/ci.mjs unit",
+        "ci:browser": "node scripts/ci.mjs browser",
+        "ci:browser:merge": "node scripts/ci.mjs browser:merge",
+        "check": "turbo check",
+        "fmt": "oxfmt . '!**/.codex/**'",
+        "fmt:check": "oxfmt --check . '!**/.codex/**'",
+        "test:unit": "turbo test:unit",
+        "test:db": "turbo test:db --concurrency=1",
+        "test": "pnpm test:unit && pnpm test:db",
+        "quality": "sindri quality",
+        "ci:db": "node scripts/ci.mjs db"
+    },
+    "devDependencies": {
+        "@dusk/sindri": "workspace:*",
+        "@dusk/test-artifacts": "workspace:*",
+        "@dusk/test-reporters": "workspace:*",
+        "@effect/platform-node": "catalog:",
+        "@types/node": "catalog:",
+        "effect": "catalog:",
+        "oxfmt": "catalog:",
+        "turbo": "catalog:"
+    },
+    "engines": {
+        "bun": "1.3.14",
+        "node": ">=26"
+    },
+    "packageManager": "pnpm@12.4.2"
+}

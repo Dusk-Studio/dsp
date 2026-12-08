@@ -1,0 +1,173 @@
+name: CI label
+
+on:
+    pull_request:
+        types: [labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+    reconcile:
+        name: Reconcile CI lane
+        if: ${{ github.event.label.name == 'risk:low' && github.event.pull_request.head.repo.id == github.event.repository.id }}
+        runs-on: ubuntu-24.04-arm
+        timeout-minutes: 60
+        concurrency:
+            group: ci-label-pr-${{ github.event.pull_request.number }}
+            cancel-in-progress: false
+        permissions:
+            actions: write
+            pull-requests: read
+        steps:
+            - name: Rerun CI for the live lane
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  REPOSITORY_ID: ${{ github.event.repository.id }}
+              run: |
+                  node --input-type=module <<'JS'
+                  import { setTimeout as wait } from "node:timers/promises";
+
+                  const { GH_TOKEN, GITHUB_API_URL, GITHUB_REPOSITORY, PR_NUMBER, REPOSITORY_ID } = process.env;
+                  const prNumber = Number(PR_NUMBER);
+                  const repoId = Number(REPOSITORY_ID);
+                  const api = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}`;
+                  const headers = {
+                      Authorization: `Bearer ${GH_TOKEN}`,
+                      Accept: "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  };
+
+                  async function request(path, method = "GET") {
+                      return fetch(`${api}${path}`, {
+                          method,
+                          headers,
+                          redirect: "error",
+                          signal: AbortSignal.timeout(30_000),
+                      });
+                  }
+
+                  async function get(path) {
+                      const response = await request(path);
+                      if (!response.ok) {
+                          throw new Error(`GET ${path} returned HTTP ${response.status}`, {
+                              cause: response.status,
+                          });
+                      }
+                      return response.json();
+                  }
+
+                  function isOpenSameRepo(pr) {
+                      return pr.state === "open" && pr.head.repo?.id === repoId;
+                  }
+
+                  async function latestRun(pr) {
+                      const params = new URLSearchParams({
+                          event: "pull_request",
+                          head_sha: pr.head.sha,
+                          branch: pr.head.ref,
+                          per_page: "100",
+                      });
+                      const { workflow_runs: runs } = await get(`/actions/workflows/ci.yml/runs?${params}`);
+                      const latest = runs
+                          .filter((run) =>
+                              run.head_sha === pr.head.sha &&
+                              run.head_repository?.id === repoId &&
+                              (!run.pull_requests?.length ||
+                                  run.pull_requests.some((candidate) => candidate.number === prNumber))
+                          )
+                          .sort((a, b) => b.run_number - a.run_number)[0];
+                      if (!latest?.pull_requests?.length) return;
+                      if (latest.pull_requests.length !== 1) {
+                          throw new Error(`CI run ${latest.id} has ambiguous PR associations`);
+                      }
+                      if (latest.pull_requests[0].base.ref === pr.base.ref) return latest;
+                  }
+
+                  async function readLane(run) {
+                      // Only a completed partial rerun can inherit an older lane.
+                      const earliest = run.status === "completed" ? 1 : run.run_attempt;
+                      for (let attempt = run.run_attempt; attempt >= earliest; attempt--) {
+                          const { jobs } = await get(`/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100`);
+                          const laneJob = jobs.find((job) => job.name === "Read PR lane");
+                          // A manual partial rerun can keep the lane job from an earlier attempt.
+                          if (!laneJob) continue;
+                          const selected = laneJob.steps.filter((step) =>
+                              step.conclusion === "success" &&
+                              ["Select static lane", "Select full lane"].includes(step.name)
+                          );
+                          return laneJob.conclusion === "success" && selected.length === 1
+                              ? selected[0].name
+                              : undefined;
+                      }
+                      if (run.status !== "completed" || run.conclusion === "cancelled") return;
+                      throw new Error(`CI run ${run.id} predates live lane selection`);
+                  }
+
+                  const deadline = Date.now() + 55 * 60_000;
+                  let rejectedAttempt;
+                  let cancellingAttempt;
+                  for (let delay = 0; Date.now() + delay < deadline; delay = 5_000) {
+                      await wait(delay);
+                      try {
+                          const pr = await get(`/pulls/${prNumber}`);
+                          if (!isOpenSameRepo(pr)) process.exit(0);
+                          const run = await latestRun(pr);
+                          if (!run || !["in_progress", "completed"].includes(run.status)) continue;
+                          const lane = await readLane(run);
+
+                          // Pending label events can coalesce. Use the live label and head every time.
+                          const live = await get(`/pulls/${prNumber}`);
+                          if (!isOpenSameRepo(live)) process.exit(0);
+                          if (live.head.sha !== pr.head.sha || live.base.ref !== pr.base.ref) continue;
+                          const latest = await latestRun(live);
+                          if (latest?.id !== run.id || latest.run_attempt !== run.run_attempt || latest.status !== run.status) continue;
+
+                          const wanted = live.labels.some((label) => label.name === "risk:low")
+                              ? "Select static lane"
+                              : "Select full lane";
+                          const attemptKey = `${run.id}/${run.run_attempt}`;
+                          if (run.status !== "completed") {
+                              if (lane !== "Select static lane" || wanted !== "Select full lane" || cancellingAttempt === attemptKey) continue;
+                              const response = await request(`/actions/runs/${run.id}/cancel`, "POST");
+                              await response.body?.cancel();
+                              if (response.status === 202) {
+                                  cancellingAttempt = attemptKey;
+                                  console.log(`Cancelled obsolete static CI ${attemptKey} after risk:low removal.`);
+                                  continue;
+                              }
+                              if (response.status === 409) continue;
+                              throw new Error(`Cannot cancel static CI ${attemptKey}: HTTP ${response.status}`, {
+                                  cause: response.status,
+                              });
+                          }
+                          if (lane === wanted && run.conclusion !== "cancelled") {
+                              console.log(`CI run ${run.id} attempt ${run.run_attempt} already selected the live lane.`);
+                              process.exit(0);
+                          }
+
+                          const response = await request(`/actions/runs/${run.id}/rerun`, "POST");
+                          await response.body?.cancel();
+                          if (response.status === 201) {
+                              console.log(`Requested a rerun of CI ${attemptKey} for PR #${prNumber}.`);
+                              process.exit(0);
+                          }
+                          if ([403, 409, 422].includes(response.status)) {
+                              // Another attempt may start between the final read and the POST.
+                              const count = rejectedAttempt?.key === attemptKey ? rejectedAttempt.count + 1 : 1;
+                              rejectedAttempt = { key: attemptKey, count };
+                              if (count < 3) continue;
+                          }
+                          throw new Error(`Cannot rerun CI ${attemptKey}: HTTP ${response.status}`, {
+                              cause: response.status,
+                          });
+                      } catch (error) {
+                          if (
+                              error.cause === 429 || error.cause >= 500 ||
+                              error.name === "TimeoutError" || error instanceof TypeError && error.message === "fetch failed"
+                          ) continue;
+                          throw error;
+                      }
+                  }
+                  throw new Error(`Timed out waiting to reconcile CI for PR #${prNumber}`);
+                  JS

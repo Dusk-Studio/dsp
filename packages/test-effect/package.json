@@ -1,0 +1,22 @@
+{
+    "name": "@dusk/test-effect",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./index.ts"
+    },
+    "scripts": {
+        "check": "tsc --noEmit",
+        "test:unit": "vitest run --config vitest.unit.config.ts"
+    },
+    "devDependencies": {
+        "@dusk/test-db": "workspace:*",
+        "@typescript/native": "catalog:",
+        "effect": "catalog:",
+        "vite": "catalog:",
+        "vitest": "catalog:"
+    },
+    "peerDependencies": {
+        "effect": "^4.1.5"
+    }
+}

@@ -1,0 +1,1274 @@
+name: Reusable CI
+
+on:
+    workflow_call:
+        inputs:
+            runner:
+                description: Ubuntu runner label
+                type: string
+                required: true
+            postgres:
+                description: Start disposable Postgres and Redis for the test fixtures
+                type: boolean
+                required: true
+            postgres-image:
+                description: Postgres service image when postgres is enabled
+                type: string
+                default: postgres:18
+            tool-mode:
+                description: Run gate, unit and DB stages in one job without browsers
+                type: boolean
+                default: false
+            browser-shards:
+                description: Number of parallel browser shards
+                type: number
+                default: 1
+            browser-build-command:
+                description: Optional Bash command that builds outputs once for all browser shards
+                type: string
+            browser-build-paths:
+                description: Newline-delimited caller-relative files and directories to share with browser shards
+                type: string
+            db-shards:
+                description: Number of database test shards
+                type: number
+                default: 1
+            unit-shards:
+                description: Number of unit test shards. Set to 1 to run unit tests inside gate
+                type: number
+                default: 1
+            db-timeout-minutes:
+                description: Timeout for each DB shard job, the db job, or the tool-mode gate
+                type: number
+                default: 30
+            main-tree-skip:
+                description: Reuse successful PR CI for an identical tree on push
+                type: boolean
+                default: false
+            turbo-remote-cache:
+                description: Use the signed Turbo remote cache for caller test tasks
+                type: boolean
+                default: false
+            turbo-cache-identity-id:
+                description: Infisical ci-cache machine identity UUID
+                type: string
+                default: 829ecdbe-ad0d-488c-8ebc-dfdd09c47fc5
+            pr-ci-lane:
+                description: Live PR lane from the caller (full or static)
+                type: string
+            pr-ci-cancel-static:
+                description: Hold a withdrawn static lane for the caller's cancellation job
+                type: boolean
+                default: false
+            db-selection:
+                description: Caller plan. Set to empty only when there are no database test tasks
+                type: string
+            browser-selection:
+                description: Caller plan. Set to empty only when there are no browser test tasks
+                type: string
+            submit-mimir-results:
+                description: Deliver reports on this caller run
+                type: boolean
+                default: true
+            mimir-url:
+                description: Optional Mimir URL. Only the production ingest origin is trusted
+                type: string
+
+env:
+    # Caller scripts decide whether to install dependencies after inspecting the diff.
+    PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
+    # Test jobs on an opted-in push only run when the proof did not complete.
+    CI_TREE_PROOF_REQUESTED: ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'pull_request' && !github.event.pull_request.draft && '1' || '' }}
+    CI_TREE_PROOF: ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'push' && 'rejected' || '' }}
+    TEST_DATABASE_URL: ${{ inputs.postgres && 'postgresql://ci:ci-local-only@localhost:5432/ci_test' || '' }}
+    REDIS_URL: ${{ inputs.postgres && 'redis://127.0.0.1:6379/1' || '' }}
+
+permissions:
+    contents: read
+
+jobs:
+    tree-proof:
+        name: reuse PR CI results
+        if: ${{ !inputs.tool-mode && inputs.main-tree-skip && github.event_name == 'push' }}
+        permissions:
+            actions: read
+            contents: read
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 5
+        outputs:
+            reused: ${{ steps.confirm-upload.outputs.reused }}
+        steps:
+            - name: Check out the push
+              continue-on-error: true
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  path: caller
+                  fetch-depth: 2
+                  persist-credentials: false
+            - name: Check out the reusable workflow source
+              if: &lookup-ok ${{ !contains(steps.*.outcome, 'failure') }}
+              continue-on-error: true
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  repository: ${{ job.workflow_repository }}
+                  ref: ${{ job.workflow_sha }}
+                  path: dsp
+                  persist-credentials: false
+            - name: Set up Node
+              if: *lookup-ok
+              continue-on-error: true
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version-file: dsp/package.json
+                  package-manager-cache: false
+            - name: Find a successful PR run for the push tree
+              id: lookup
+              if: *lookup-ok
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  CI_LOOKUP_JOB_ID: ${{ job.check_run_id }}
+                  CI_PROOF_WORKFLOW_SHA: ${{ job.workflow_sha }}
+                  CI_PROOF_INPUTS: ${{ toJSON(inputs) }}
+              run: node dsp/scripts/ci-tree.mjs
+            - name: Write the proof report
+              if: ${{ steps.lookup.outputs.report != '' }}
+              id: write-proof
+              shell: bash
+              env:
+                  REPORT: ${{ steps.lookup.outputs.report }}
+                  PROVING_RUN_URL: ${{ steps.lookup.outputs.run-url }}
+                  TREE: ${{ steps.lookup.outputs.tree }}
+              run: |
+                  id=$(jq -er '.id | select(test("^[0-9]{8}-[0-9]{6}-unit-[a-z0-9]{4}$"))' <<< "$REPORT")
+                  mkdir -p "proof/.reports/$id"
+                  printf '%s\n' "$REPORT" > "proof/.reports/$id/report.json"
+                  touch "proof/.reports/$id/cases.jsonl"
+                  printf 'Tree `%s` passed in [PR CI](%s).\n' "$TREE" "$PROVING_RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+            - name: Upload Mimir results
+              id: upload-proof
+              if: ${{ steps.write-proof.outcome == 'success' }}
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: dsp-mimir-${{ github.run_attempt }}-${{ job.check_run_id }}
+                  path: proof/
+                  if-no-files-found: error
+                  include-hidden-files: true
+            - name: Expect Mimir results artifact
+              if: ${{ steps.upload-proof.outcome == 'success' }}
+              id: confirm-upload
+              shell: bash
+              env:
+                  ARTIFACT_ID: ${{ steps.upload-proof.outputs.artifact-id }}
+              run: |
+                  [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+                  echo 'reused=true' >> "$GITHUB_OUTPUT"
+
+    gate:
+        needs: tree-proof
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards == 1 && 'gate (uncached job)' || 'gate' }}
+        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (!(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) || inputs.unit-shards != 1) }}
+        permissions:
+            contents: read
+            pull-requests: read
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: ${{ inputs.tool-mode && inputs.db-timeout-minutes || 20 }}
+        outputs: &gate-test-evidence
+            tested-commit: ${{ steps.gate-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
+        env: &gate-env
+            CI_STATIC_ONLY: ${{ github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low'))) && '1' || '' }}
+            CI_UNIT_SHARDED: ${{ inputs.unit-shards > 1 && '1' || '' }}
+        services: &test-services
+            postgres:
+                image: ${{ inputs.postgres && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && (inputs.postgres-image || 'postgres:18') || '' }}
+                env: &postgres-env
+                    POSTGRES_USER: ci
+                    POSTGRES_PASSWORD: ci-local-only
+                    POSTGRES_DB: ci_test
+                ports: &postgres-ports
+                    - 127.0.0.1:5432:5432
+                options: &postgres-health >-
+                    --health-cmd "pg_isready -U ci -d ci_test"
+                    --health-interval 2s
+                    --health-timeout 5s
+                    --health-retries 15
+            redis:
+                image: ${{ inputs.postgres && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && 'redis:7' || '' }}
+                ports: &redis-ports
+                    - 127.0.0.1:6379:6379
+                options: &redis-health >-
+                    --health-cmd "redis-cli ping"
+                    --health-interval 2s
+                    --health-timeout 5s
+                    --health-retries 15
+        steps: &gate-steps
+            - name: Validate tool-mode shard counts
+              if: ${{ inputs.tool-mode && (inputs.browser-shards != 1 || inputs.unit-shards != 1 || inputs.db-shards != 1) }}
+              run: |
+                  echo "::error::tool-mode requires browser-shards, unit-shards and db-shards to each be 1."
+                  exit 1
+            - &checkout
+              if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  submodules: recursive
+                  fetch-depth: 0
+                  persist-credentials: false
+            - &record-test-checkout
+              name: Record test checkout
+              id: test-checkout
+              if: ${{ env.CI_TREE_PROOF_REQUESTED == '1' && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              shell: bash
+              run: |
+                  if commit=$(git rev-parse --verify HEAD) && [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+                      echo "commit=$commit" >> "$GITHUB_OUTPUT"
+                  else
+                      echo '::notice::Could not read the test checkout commit.'
+                  fi
+            - &setup-pnpm
+              if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+            - &setup-node
+              if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              # The post step fails on a cold cache if the caller skipped creating the store.
+              continue-on-error: ${{ env.DSP_CI_PNPM_STORE_MISSING == 'true' }}
+              with:
+                  node-version-file: package.json
+                  cache: pnpm
+                  cache-dependency-path: pnpm-lock.yaml
+            - &setup-bun
+              if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+            - name: Install tool dependencies
+              id: install-tool-dependencies
+              if: ${{ inputs.tool-mode }}
+              run: pnpm install --frozen-lockfile
+            - &prepare-turbo-cache
+              name: Prepare temporary Turbo cache credential files
+              if: ${{ endsWith(github.job, '-cache') }}
+              shell: bash
+              run: mkdir -m 700 .git/dsp-cache-env
+            - &fetch-turbo-cache
+              name: Fetch Turbo cache endpoint
+              if: ${{ endsWith(github.job, '-cache') }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_API
+                  export-type: file
+                  file-output-path: /.git/dsp-cache-env/TURBO_API
+                  include-imports: "false"
+            - &fetch-turbo-cache-team
+              name: Fetch Turbo cache team
+              if: ${{ endsWith(github.job, '-cache') }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TEAM
+                  export-type: file
+                  file-output-path: /.git/dsp-cache-env/TURBO_TEAM
+                  include-imports: "false"
+            - &fetch-turbo-cache-token
+              name: Fetch Turbo cache token
+              if: ${{ endsWith(github.job, '-cache') }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TOKEN
+                  export-type: file
+                  file-output-path: /.git/dsp-cache-env/TURBO_TOKEN
+                  include-imports: "false"
+            - &fetch-turbo-cache-signature
+              name: Fetch Turbo cache signature key
+              if: ${{ endsWith(github.job, '-cache') }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_REMOTE_CACHE_SIGNATURE_KEY
+                  export-type: file
+                  file-output-path: /.git/dsp-cache-env/TURBO_REMOTE_CACHE_SIGNATURE_KEY
+                  include-imports: "false"
+            - name: Run pnpm ci:gate
+              id: gate-tests
+              shell: bash
+              env:
+                  DSP_CI_TEST_STAGE: gate
+                  DSP_CI_CACHED_TOOL_MODE: ${{ inputs.tool-mode && endsWith(github.job, '-cache') }}
+              run: &run-ci-stage |
+                  directory="$GITHUB_WORKSPACE/.git/dsp-cache-env"
+                  if [[ '${{ endsWith(github.job, '-cache') }}' == true ]]; then
+                      unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+                      declare -A credentials
+                      for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
+                          data=$(<"$directory/$key")
+                          prefix="$key='"
+                          if [[ "$data" != "$prefix"*"'" ]]; then
+                              echo "::error::Could not read the $key cache setting."
+                              exit 1
+                          fi
+                          value=${data#"$prefix"}
+                          value=${value%"'"}
+                          if [[ -z "$value" || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+                              echo "::error::$key must be a nonempty single line."
+                              exit 1
+                          fi
+                          printf '::add-mask::%s\n' "${value//%/%25}"
+                          credentials[$key]=$value
+                          unlink "$directory/$key"
+                      done
+                      rmdir "$directory"
+                      if (( ${#credentials[TURBO_REMOTE_CACHE_SIGNATURE_KEY]} < 32 )); then
+                          echo "::error::Turbo cache signature key must have at least 32 characters."
+                          exit 1
+                      fi
+                      . /etc/os-release
+                      runtime="$RUNNER_OS/$RUNNER_ARCH/$ID/${VERSION_ID:-rolling}/$(node --version)/$(bun --version)"
+                      for container in '${{ job.services.postgres.id }}' '${{ job.services.redis.id }}'; do
+                          if [[ -n "$container" ]]; then
+                              image=$(docker inspect --format '{{.Image}}' "$container")
+                              runtime="$runtime/$image"
+                          fi
+                      done
+                      for key in "${!credentials[@]}"; do
+                          export "DSP_$key=${credentials[$key]}"
+                      done
+                      export DSP_TURBO_CACHE='${{ github.event_name == 'schedule' && 'local:,remote:w' || 'local:rw,remote:rw' }}'
+                      export DSP_CI_TEST_RUNTIME="$runtime"
+                  fi
+                  if [[ "${DSP_CI_CACHED_TOOL_MODE:-}" == true ]]; then
+                      status=0
+                      pnpm ci:gate || status=$?
+                      pnpm ci:db || exit "$?"
+                      exit "$status"
+                  fi
+                  exec pnpm "ci:$DSP_CI_TEST_STAGE"
+            - run: pnpm ci:db
+              if: ${{ !cancelled() && inputs.tool-mode && !endsWith(github.job, '-cache') && env.CI_STATIC_ONLY != '1' && steps.install-tool-dependencies.outcome == 'success' }}
+            - &upload-mimir-results
+              name: Upload Mimir results
+              id: upload-mimir
+              if: ${{ always() && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              continue-on-error: true
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: dsp-mimir-${{ github.run_attempt }}-${{ job.check_run_id }}
+                  path: |
+                      mimir.json
+                      ci-reports/sindri.json
+                      .reports/
+                  if-no-files-found: ignore
+                  include-hidden-files: true
+            - &expect-mimir-results
+              name: Expect Mimir results artifact
+              if: ${{ always() && (steps.upload-mimir.outcome == 'failure' || steps.upload-mimir.outputs.artifact-id != '') }}
+              shell: bash
+              run: echo "Expected artifact dsp-mimir-${{ github.run_attempt }}-${{ job.check_run_id }}"
+            - &check-pnpm-store
+              if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              name: Check whether the caller populated the pnpm store
+              shell: bash
+              run: |
+                  store=$(pnpm store path --silent)
+                  if [[ ! -d "$store" ]]; then
+                      echo 'DSP_CI_PNPM_STORE_MISSING=true' >> "$GITHUB_ENV"
+                  fi
+            - &confirm-static-lane
+              name: Confirm risk-low label and summarize skipped suites
+              if: ${{ success() && !cancelled() && github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low'))) }}
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+                  DSP_CI_STATIC_CANCEL: ${{ inputs.pr-ci-cancel-static }}
+              run: |
+                  deadline=0
+                  while true; do
+                      pr=$(curl --fail --silent --show-error --retry 2 --max-time 15 \
+                          --header "Authorization: Bearer $GH_TOKEN" \
+                          --header "Accept: application/vnd.github+json" \
+                          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+                      if ! jq -e --arg head "$EXPECTED_HEAD" '
+                          .state == "open" and .head.sha == $head and (.labels | type == "array")
+                      ' <<< "$pr" >/dev/null; then
+                          echo "::error::Could not confirm risk:low for this PR head."
+                          exit 1
+                      fi
+                      if jq -e 'any(.labels[]; .name == "risk:low")' <<< "$pr" >/dev/null; then
+                          break
+                      fi
+                      if [[ "$DSP_CI_STATIC_CANCEL" != true ]]; then
+                          echo "::error::Could not confirm risk:low for this PR head."
+                          exit 1
+                      fi
+                      if (( deadline == 0 )); then
+                          echo "risk:low was removed. Holding this check for workflow cancellation."
+                          deadline=$((SECONDS + 300))
+                      elif (( SECONDS >= deadline )); then
+                          echo "::error::The static CI cancellation job did not stop this attempt."
+                          exit 1
+                      fi
+                      sleep 5
+                  done
+                  echo 'risk:low: DB, unit and browser shards skipped' >> "$GITHUB_STEP_SUMMARY"
+
+    gate-cache:
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards == 1 && 'gate' || 'gate (cached job)' }}
+        needs: tree-proof
+        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards == 1 }}
+        permissions: &cache-permissions
+            contents: read
+            id-token: write
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: ${{ inputs.tool-mode && inputs.db-timeout-minutes || 20 }}
+        outputs: *gate-test-evidence
+        env: *gate-env
+        services: *test-services
+        steps: *gate-steps
+
+    plan:
+        name: browser plan
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+        permissions: &read-contents
+            contents: read
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: ${{ inputs.browser-build-command != '' && 30 || 360 }}
+        env:
+            SHARD_COUNT: ${{ inputs.browser-shards }}
+            DSP_CI_AGGREGATE_ONLY: ${{ inputs.browser-build-command == '' && 'true' || '' }}
+        outputs:
+            shards: ${{ steps.shards.outputs.shards }}
+            build-attempt: ${{ steps.package.outputs.attempt }}
+        steps:
+            - &plan-shards
+              id: shards
+              shell: bash
+              run: |
+                  shards=$(jq -cn --argjson count "$SHARD_COUNT" '
+                      $count | if . >= 1 and . <= 256 and floor == . then
+                          [range(1; . + 1)]
+                      else
+                          error("Shard count must be an integer from 1 to 256")
+                      end
+                  ')
+                  echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+            - *checkout
+            - *setup-pnpm
+            - *setup-node
+            - *setup-bun
+            - if: ${{ inputs.browser-build-command != '' }}
+              run: pnpm install --frozen-lockfile
+            - name: Build and package browser outputs
+              id: package
+              if: ${{ inputs.browser-build-command != '' }}
+              shell: bash
+              env:
+                  BUILD_COMMAND: ${{ inputs.browser-build-command }}
+                  BUILD_PATHS: ${{ inputs.browser-build-paths }}
+              run: |
+                  paths=()
+                  while IFS= read -r path; do
+                      [[ -n "$path" ]] || continue
+                      path=${path%/}
+                      case "/$path/" in
+                          *//*|*/./*|*/../*|*/.git/*)
+                              echo "::error::Invalid browser build output path: $path"
+                              exit 1
+                              ;;
+                      esac
+                      paths+=("$path")
+                  done <<< "$BUILD_PATHS"
+                  if (( ${#paths[@]} == 0 )); then
+                      echo '::error::Set browser-build-paths to the outputs of the browser build.'
+                      exit 1
+                  fi
+
+                  commit=$(git rev-parse --verify HEAD)
+                  bash -eo pipefail -c "$BUILD_COMMAND"
+
+                  node --input-type=module - "${paths[@]}" <<'NODE'
+                  import { lstatSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
+                  import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+
+                  const root = realpathSync(".");
+                  const members = new Set();
+                  const parents = new Set([root]);
+                  const links = new Map();
+                  const display = (path) => relative(root, path) || ".";
+                  function fail(message) {
+                      console.error(`::error::${message}`);
+                      process.exit(1);
+                  }
+                  function record(path, entry) {
+                      members.add(path);
+                      if (entry.isSymbolicLink()) links.set(path, readlinkSync(path));
+                  }
+                  for (const output of process.argv.slice(2)) {
+                      const path = resolve(root, output);
+                      const parent = dirname(path);
+                      if (realpathSync(parent) !== parent) {
+                          fail(`Browser build output "${output}" has a symlinked parent. List the link and its target instead.`);
+                      }
+                      for (let directory = parent; !parents.has(directory); directory = dirname(directory)) {
+                          parents.add(directory);
+                      }
+                      const entry = lstatSync(path);
+                      record(path, entry);
+                      if (entry.isDirectory()) {
+                          for (const child of readdirSync(path, { recursive: true, withFileTypes: true })) {
+                              record(join(child.parentPath, child.name), child);
+                          }
+                      }
+                  }
+                  for (const [link, target] of links) {
+                      if (isAbsolute(target)) {
+                          fail(`Browser build symlink "${display(link)}" has absolute target "${target}". Use a relative link to a listed output.`);
+                      }
+                      // Follow symlinks before resolving ".." to reject cycles and broken targets.
+                      try {
+                          realpathSync.native(link);
+                      } catch {
+                          fail(`Browser build symlink "${display(link)}" has unresolved target "${target}". Fix the link and include its target in browser-build-paths.`);
+                      }
+                      let path = dirname(link);
+                      const parts = target.split("/");
+                      const missing = () => fail(
+                          `Browser build symlink "${display(link)}" needs "${display(path)}" in browser-build-paths (target "${target}").`,
+                      );
+                      while (parts.length > 0) {
+                          path = resolve(path, parts.shift());
+                          if (!members.has(path) && !parents.has(path)) missing();
+                          const next = links.get(path);
+                          if (next === undefined) continue;
+                          if (isAbsolute(next)) {
+                              fail(`Browser build symlink "${display(path)}" has absolute target "${next}". Use a relative link to a listed output.`);
+                          }
+                          parts.unshift(...next.split("/"));
+                          path = dirname(path);
+                      }
+                      if (!members.has(path)) missing();
+                  }
+                  NODE
+
+                  root="$RUNNER_TEMP/dsp-browser-build-archive"
+                  mkdir "$root"
+                  tar -cf "$root/build.tar" -- "${paths[@]}"
+                  jq -n --arg commit "$commit" --arg run "$GITHUB_RUN_ID" \
+                      --arg attempt "$GITHUB_RUN_ATTEMPT" \
+                      '{commit: $commit, run: $run, attempt: $attempt, paths: $ARGS.positional}' \
+                      --args -- "${paths[@]}" > "$root/manifest.json"
+                  echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+            - name: Upload browser build
+              if: ${{ inputs.browser-build-command != '' }}
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: dsp-browser-build-${{ github.run_attempt }}
+                  path: ${{ runner.temp }}/dsp-browser-build-archive/
+                  if-no-files-found: error
+
+    # A matrix emitted before a failed build lets each shard report the build failure.
+    browser-shard:
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && 'browser-shard (uncached job)' || format('browser-shard ({0})', matrix.shard) }}
+        needs: plan
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) }}
+        permissions: *read-contents
+        strategy: &browser-strategy
+            fail-fast: false
+            matrix:
+                shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+        env: &browser-shard-env
+            CI_BROWSER_SHARD: ${{ matrix.shard }}/${{ inputs.browser-shards }}
+            DSP_CI_REPORT_DIR: ci-reports/browser-blob
+            DSP_CI_TEST_KIND: browser
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 30
+        services: *test-services
+        steps: &browser-shard-steps
+            - name: Require the browser build to pass
+              if: ${{ inputs.browser-build-command != '' && (needs.plan.result != 'success' || needs.plan.outputs.build-attempt == '') }}
+              run: |
+                  echo '::error::The required browser build did not produce an artifact.'
+                  exit 1
+            - *checkout
+            - *record-test-checkout
+            - *setup-pnpm
+            - *setup-node
+            - *setup-bun
+            - name: Download browser build
+              if: ${{ inputs.browser-build-command != '' }}
+              uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+              with:
+                  name: dsp-browser-build-${{ needs.plan.outputs.build-attempt }}
+                  path: ${{ runner.temp }}/dsp-browser-build-archive
+            - name: Verify and extract browser build
+              if: ${{ inputs.browser-build-command != '' }}
+              shell: bash
+              env:
+                  BUILD_ATTEMPT: ${{ needs.plan.outputs.build-attempt }}
+              run: |
+                  archive="$RUNNER_TEMP/dsp-browser-build-archive"
+                  commit=$(git rev-parse --verify HEAD)
+                  if ! jq -e --arg commit "$commit" --arg run "$GITHUB_RUN_ID" --arg attempt "$BUILD_ATTEMPT" \
+                      '.commit == $commit and .run == $run and .attempt == $attempt' \
+                      "$archive/manifest.json" > /dev/null; then
+                      echo '::error::Browser build manifest does not match the shard checkout or producing run attempt.'
+                      exit 1
+                  fi
+                  destination="$RUNNER_TEMP/dsp-browser-build"
+                  mkdir "$destination"
+                  tar -xf "$archive/build.tar" -C "$destination"
+                  echo "DSP_BROWSER_BUILD_DIR=$destination" >> "$GITHUB_ENV"
+            - name: Resolve Playwright cache key
+              id: playwright-cache
+              shell: bash
+              run: |
+                  # Packages contain resolved versions. Snapshots can repeat them for different peers.
+                  mapfile -t versions < <(awk '
+                      /^packages:$/ { packages = 1; next }
+                      /^[^ ]/ { packages = 0 }
+                      packages && /^  ["\047]?playwright@[0-9]+\.[0-9]+\.[0-9]+[-+.0-9a-zA-Z]*["\047]?:$/ {
+                          sub(/^  ["\047]?playwright@/, "")
+                          sub(/["\047]?:$/, "")
+                          print
+                      }
+                  ' pnpm-lock.yaml | sort -u)
+                  if (( ${#versions[@]} != 1 )); then
+                      echo "Skipping browser cache. Expected one locked Playwright version, found ${#versions[@]}."
+                      exit 0
+                  fi
+                  . /etc/os-release
+                  echo "key=playwright-${RUNNER_OS}-${RUNNER_ARCH}-${ID}-${VERSION_ID:-rolling}-${versions[0]}" >> "$GITHUB_OUTPUT"
+            - name: Cache Playwright downloads
+              if: steps.playwright-cache.outputs.key != ''
+              uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  path: ~/.cache/ms-playwright
+                  key: ${{ steps.playwright-cache.outputs.key }}
+            - *prepare-turbo-cache
+            - *fetch-turbo-cache
+            - *fetch-turbo-cache-team
+            - *fetch-turbo-cache-token
+            - *fetch-turbo-cache-signature
+            - name: Run pnpm ci:browser
+              id: shard-tests
+              shell: bash
+              env:
+                  DSP_CI_TEST_STAGE: browser
+              run: *run-ci-stage
+            - &record-shard-proof
+              name: Record proof of tested shard
+              if: ${{ env.CI_TREE_PROOF_REQUESTED == '1' && steps.shard-tests.outcome == 'success' && steps.shard-tests.outputs.dsp-tree-tested == 'true' }}
+              shell: bash
+              env:
+                  SHARD_INDEX: ${{ matrix.shard }}
+                  TESTED_COMMIT: ${{ steps.test-checkout.outputs.commit }}
+              run: |
+                  if [[ -d "$DSP_CI_REPORT_DIR" && "$TESTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+                      printf '%s\n' "$TESTED_COMMIT" > "$DSP_CI_REPORT_DIR/dsp-ci-$DSP_CI_TEST_KIND-tested-$SHARD_INDEX.txt"
+                  fi
+            - *upload-mimir-results
+            - *expect-mimir-results
+            - *check-pnpm-store
+            - name: Upload browser report
+              if: ${{ always() }}
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: browser-blob-${{ matrix.shard }}
+                  path: ci-reports/browser-blob/
+                  if-no-files-found: error
+                  overwrite: true
+                  include-hidden-files: true
+
+    browser-shard-cache:
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
+        needs: plan
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) }}
+        permissions: *cache-permissions
+        strategy: *browser-strategy
+        env: *browser-shard-env
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 30
+        services: *test-services
+        steps: *browser-shard-steps
+
+    browser:
+        name: browser
+        needs: [tree-proof, plan, browser-shard, browser-shard-cache]
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft || (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) }}
+        permissions:
+            contents: read
+            pull-requests: read
+        outputs:
+            tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
+        env:
+            DSP_CI_AGGREGATE_ONLY: ${{ ((github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) || (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty')) && 'true' || '' }}
+            DSP_CI_SHARDS: ${{ needs.plan.outputs.shards || '[]' }}
+            DSP_CI_ARTIFACT_PREFIX: browser-blob
+            DSP_CI_TEST_KIND: browser
+            DSP_CI_REPORT_DIR: ${{ !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && 'ci-reports/browser-blob' || '' }}
+            DSP_CI_SHARD_RESULT: ${{ needs.browser-shard-cache.result != 'skipped' && needs.browser-shard-cache.result || needs.browser-shard.result }}
+            DSP_CI_FLATTEN_REPORTS: "1"
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 20
+        steps:
+            - name: Summarize the empty browser plan
+              if: ${{ (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty') }}
+              run: echo 'The caller plan selected no browser tests.' >> "$GITHUB_STEP_SUMMARY"
+            - *checkout
+            - *setup-pnpm
+            - *setup-node
+            - *setup-bun
+            - name: Download browser reports
+              if: ${{ env.DSP_CI_REPORT_DIR != '' }}
+              uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+              with:
+                  pattern: ${{ inputs.browser-shards == 1 && 'browser-blob-1' || 'browser-blob-*' }}
+                  path: ${{ runner.temp }}/dsp-shard-archives
+                  skip-decompress: true
+            - &extract-shard-reports
+              name: Require and extract every shard artifact
+              if: ${{ env.DSP_CI_REPORT_DIR != '' }}
+              shell: bash
+              run: |
+                  mapfile -t shards < <(jq -r '.[]' <<< "$DSP_CI_SHARDS")
+                  if (( ${#shards[@]} == 0 )); then
+                      echo '::error::No shard list was produced.'
+                      exit 1
+                  fi
+                  shopt -s nullglob dotglob
+                  root="$RUNNER_TEMP/dsp-shard-archives"
+                  failed=0
+                  for shard in "${shards[@]}"; do
+                      artifact="$DSP_CI_ARTIFACT_PREFIX-$shard"
+                      archive_dir="$root/$artifact"
+                      if (( ${#shards[@]} == 1 )); then
+                          archive_dir="$root"
+                      fi
+                      archives=("$archive_dir"/*)
+                      # The downloader puts a sole match at the root, even for a matrix.
+                      if (( ${#archives[@]} == 0 )) && [[ -f "$root/$artifact.zip" ]]; then
+                          archives=("$root/$artifact.zip")
+                      fi
+                      if (( ${#archives[@]} != 1 )) || [[ ! -f "${archives[0]}" ]]; then
+                          message="Missing shard artifact: $artifact."
+                          echo "::error::$message"
+                          printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+                          failed=1
+                          continue
+                      fi
+                      destination="$DSP_CI_REPORT_DIR/$artifact"
+                      if [[ "${DSP_CI_FLATTEN_REPORTS:-}" == 1 ]]; then
+                          destination="$DSP_CI_REPORT_DIR"
+                      fi
+                      mkdir -p "$destination"
+                      unzip -oq "${archives[0]}" -d "$destination"
+                      if [[ "$CI_TREE_PROOF_REQUESTED" == 1 ]]; then
+                          evidence="$RUNNER_TEMP/dsp-tested-shards"
+                          marker="dsp-ci-$DSP_CI_TEST_KIND-tested-$shard.txt"
+                          mkdir -p "$evidence"
+                          unzip -p "${archives[0]}" "$marker" > "$evidence/$marker" 2>/dev/null || true
+                      fi
+                  done
+                  exit "$failed"
+            - name: Require every browser shard to pass
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && env.DSP_CI_SHARD_RESULT != 'success' }}
+              run: |
+                  message="Browser shard jobs concluded with $DSP_CI_SHARD_RESULT."
+                  echo "::error::$message"
+                  printf '\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+                  exit 1
+            - run: pnpm ci:browser:merge
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' }}
+            - &require-tested-shards
+              name: Confirm every shard ran tests
+              id: proof-eligibility
+              if: ${{ env.CI_TREE_PROOF_REQUESTED == '1' && env.DSP_CI_REPORT_DIR != '' && env.DSP_CI_SHARD_RESULT == 'success' }}
+              shell: bash
+              run: |
+                  shards_json=$(jq -ce 'select(type == "array" and length > 0) | select(all(.[]; type == "number" and . > 0 and floor == .))' <<< "$DSP_CI_SHARDS") || exit 0
+                  mapfile -t shards < <(jq -r '.[]' <<< "$shards_json")
+                  (( ${#shards[@]} > 0 )) || exit 0
+                  tested_commit=
+                  for shard in "${shards[@]}"; do
+                      marker="$RUNNER_TEMP/dsp-tested-shards/dsp-ci-$DSP_CI_TEST_KIND-tested-$shard.txt"
+                      if ! commit=$(cat -- "$marker" 2>/dev/null) || [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+                          echo "::notice::Missing or unreadable tested commit for $DSP_CI_TEST_KIND shard $shard (first recorded commit: ${tested_commit:-missing})."
+                          exit 0
+                      fi
+                      if [[ -n "$tested_commit" && "$tested_commit" != "$commit" ]]; then
+                          echo "::notice::$DSP_CI_TEST_KIND shards tested different merge commits: $tested_commit and $commit."
+                          exit 0
+                      fi
+                      tested_commit=$commit
+                  done
+                  echo "commit=$tested_commit" >> "$GITHUB_OUTPUT"
+            - *check-pnpm-store
+            - *confirm-static-lane
+
+    unit-plan:
+        name: unit plan
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && inputs.unit-shards != 1 }}
+        permissions: *read-contents
+        runs-on: ${{ inputs.runner }}
+        env:
+            SHARD_COUNT: ${{ inputs.unit-shards }}
+        outputs:
+            shards: ${{ steps.shards.outputs.shards }}
+        steps:
+            - *plan-shards
+
+    unit-shard:
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
+        needs: unit-plan
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards > 1 }}
+        permissions: *read-contents
+        strategy: &unit-strategy
+            fail-fast: false
+            matrix:
+                shard: ${{ fromJSON(needs.unit-plan.outputs.shards) }}
+        env: &unit-shard-env
+            CI_UNIT_SHARD: ${{ matrix.shard }}/${{ inputs.unit-shards }}
+            DSP_CI_REPORT_DIR: ci-reports/unit
+            DSP_CI_ARTIFACT_PREFIX: unit-results
+            DSP_CI_TEST_KIND: unit
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 20
+        services: *test-services
+        steps: &unit-shard-steps
+            - *checkout
+            - *record-test-checkout
+            - *setup-pnpm
+            - *setup-node
+            - *setup-bun
+            - *prepare-turbo-cache
+            - *fetch-turbo-cache
+            - *fetch-turbo-cache-team
+            - *fetch-turbo-cache-token
+            - *fetch-turbo-cache-signature
+            - name: Run pnpm ci:unit
+              id: shard-tests
+              shell: bash
+              env:
+                  DSP_CI_TEST_STAGE: unit
+              run: *run-ci-stage
+            - *upload-mimir-results
+            - *expect-mimir-results
+            - *check-pnpm-store
+            - &record-shard-result
+              name: Record shard test result
+              if: ${{ always() }}
+              shell: bash
+              env:
+                  SHARD_RESULT: ${{ steps.shard-tests.outcome }}
+                  SHARD_INDEX: ${{ matrix.shard }}
+              run: |
+                  if [[ -d "$DSP_CI_REPORT_DIR" ]] && [[ -n "$(find "$DSP_CI_REPORT_DIR" -type f -print -quit)" ]]; then
+                      printf '%s\n' "$SHARD_RESULT" > "$DSP_CI_REPORT_DIR/dsp-ci-$DSP_CI_TEST_KIND-result-$SHARD_INDEX.txt"
+                  fi
+            - *record-shard-proof
+            - &upload-shard-results
+              name: Upload shard results
+              if: ${{ always() }}
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: ${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}
+                  path: ${{ env.DSP_CI_REPORT_DIR }}/
+                  if-no-files-found: error
+                  overwrite: true
+                  include-hidden-files: true
+
+    unit-shard-cache:
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
+        needs: unit-plan
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards > 1 }}
+        permissions: *cache-permissions
+        strategy: *unit-strategy
+        env: *unit-shard-env
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 20
+        services: *test-services
+        steps: *unit-shard-steps
+
+    unit:
+        name: unit
+        needs: [tree-proof, unit-plan, unit-shard, unit-shard-cache]
+        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && inputs.unit-shards != 1 }}
+        permissions: *read-contents
+        outputs:
+            tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
+        env:
+            DSP_CI_SHARDS: ${{ needs.unit-plan.outputs.shards || '[]' }}
+            DSP_CI_ARTIFACT_PREFIX: unit-results
+            DSP_CI_REPORT_DIR: ci-reports/unit
+            DSP_CI_TEST_KIND: unit
+            DSP_CI_TEST_LABEL: Unit
+            DSP_CI_SHARD_RESULT: ${{ needs.unit-shard-cache.result != 'skipped' && needs.unit-shard-cache.result || needs.unit-shard.result }}
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 5
+        steps:
+            - &download-shard-results
+              name: Download shard results
+              if: ${{ env.DSP_CI_REPORT_DIR != '' }}
+              uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+              with:
+                  pattern: ${{ env.DSP_CI_ARTIFACT_PREFIX }}-*
+                  path: ${{ runner.temp }}/dsp-shard-archives
+                  skip-decompress: true
+            - *extract-shard-reports
+            - &summarize-shards
+              name: Summarize shards
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' }}
+              shell: bash
+              run: |
+                  failed=0
+                  mapfile -t shards < <(jq -r '.[]' <<< "$DSP_CI_SHARDS")
+                  {
+                      printf '## %s tests\n\n' "$DSP_CI_TEST_LABEL"
+                      if (( ${#shards[@]} > 0 )); then
+                          printf '| Shard | %s command result |\n| --- | --- |\n' "$DSP_CI_TEST_LABEL"
+                          for shard in "${shards[@]}"; do
+                              marker="$DSP_CI_REPORT_DIR/$DSP_CI_ARTIFACT_PREFIX-$shard/dsp-ci-$DSP_CI_TEST_KIND-result-$shard.txt"
+                              result=missing
+                              if [[ -f "$marker" ]]; then
+                                  read -r result < "$marker"
+                              fi
+                              case "$result" in
+                                  success) ;;
+                                  failure|cancelled|skipped|missing) failed=1 ;;
+                                  *) result=invalid; failed=1 ;;
+                              esac
+                              printf '| %s | %s |\n' "$shard" "$result"
+                          done
+                      fi
+                      if [[ "$DSP_CI_SHARD_RESULT" != success ]]; then
+                          printf '\n%s shard jobs concluded with %s.\n' "$DSP_CI_TEST_LABEL" "$DSP_CI_SHARD_RESULT"
+                          failed=1
+                      fi
+                  } >> "$GITHUB_STEP_SUMMARY"
+                  cat "$GITHUB_STEP_SUMMARY"
+                  if [[ "$DSP_CI_TEST_KIND" == db ]]; then
+                      for shard in "${shards[@]}"; do
+                          report="$DSP_CI_REPORT_DIR/$DSP_CI_ARTIFACT_PREFIX-$shard/shard-$shard.md"
+                          if [[ -f "$report" ]]; then
+                              {
+                                  printf '\n## DB stage report for shard %s\n\n' "$shard"
+                                  cat -- "$report"
+                                  printf '\n'
+                              } >> "$GITHUB_STEP_SUMMARY"
+                              printf 'Included DB stage report for shard %s.\n' "$shard"
+                          fi
+                      done
+                  fi
+                  exit "$failed"
+            - *require-tested-shards
+
+    db-plan:
+        name: db plan
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && inputs.db-shards != 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        permissions: *read-contents
+        runs-on: ${{ inputs.runner }}
+        env:
+            SHARD_COUNT: ${{ inputs.db-shards }}
+        outputs:
+            shards: ${{ steps.shards.outputs.shards }}
+        steps:
+            - *plan-shards
+
+    db-shard:
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && 'db-shard (uncached job)' || format('db-shard ({0})', matrix.shard) }}
+        needs: db-plan
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.db-shards > 1 }}
+        permissions: *read-contents
+        strategy: &db-strategy
+            fail-fast: false
+            matrix:
+                shard: ${{ fromJSON(needs.db-plan.outputs.shards) }}
+        env: &db-shard-env
+            CI_DB_SHARD: ${{ matrix.shard }}/${{ inputs.db-shards }}
+            DSP_CI_REPORT_DIR: ci-reports/db
+            DSP_CI_ARTIFACT_PREFIX: db-results
+            DSP_CI_TEST_KIND: db
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: ${{ inputs.db-timeout-minutes }}
+        services: *test-services
+        steps: &db-shard-steps
+            - *checkout
+            - *record-test-checkout
+            - *setup-pnpm
+            - *setup-node
+            - *setup-bun
+            - *prepare-turbo-cache
+            - *fetch-turbo-cache
+            - *fetch-turbo-cache-team
+            - *fetch-turbo-cache-token
+            - *fetch-turbo-cache-signature
+            - name: Run pnpm ci:db
+              id: shard-tests
+              shell: bash
+              env:
+                  DSP_CI_TEST_STAGE: db
+              run: *run-ci-stage
+            - *upload-mimir-results
+            - *expect-mimir-results
+            - *check-pnpm-store
+            - *record-shard-result
+            - *record-shard-proof
+            - *upload-shard-results
+
+    db-shard-cache:
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && format('db-shard ({0})', matrix.shard) || 'db-shard (cached job)' }}
+        needs: db-plan
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.db-shards > 1 }}
+        permissions: *cache-permissions
+        strategy: *db-strategy
+        env: *db-shard-env
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: ${{ inputs.db-timeout-minutes }}
+        services: *test-services
+        steps: *db-shard-steps
+
+    db:
+        name: db
+        needs: [tree-proof, db-plan, db-shard, db-shard-cache, db-cache]
+        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) }}
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: ${{ inputs.db-timeout-minutes }}
+        outputs:
+            tested-commit: >-
+                ${{ steps.proof-eligibility.outputs.commit ||
+                    (steps.db-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit) ||
+                    needs.db-cache.outputs.tested-commit || '' }}
+        env:
+            DSP_CI_AGGREGATE_ONLY: ${{ (inputs.db-shards != 1 || (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && 'true' || '' }}
+            DSP_CI_SHARDS: ${{ needs.db-plan.outputs.shards || '[]' }}
+            DSP_CI_ARTIFACT_PREFIX: db-results
+            DSP_CI_REPORT_DIR: ${{ inputs.db-shards != 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && 'ci-reports/db' || '' }}
+            DSP_CI_TEST_KIND: db
+            DSP_CI_TEST_LABEL: DB
+            DSP_CI_SHARD_RESULT: ${{ needs.db-shard-cache.result != 'skipped' && needs.db-shard-cache.result || needs.db-shard.result }}
+        services:
+            postgres:
+                image: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result == 'skipped' && inputs.db-shards == 1 && inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
+                env: *postgres-env
+                ports: *postgres-ports
+                options: *postgres-health
+            redis:
+                image: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result == 'skipped' && inputs.db-shards == 1 && inputs.postgres && 'redis:7' || '' }}
+                ports: *redis-ports
+                options: *redis-health
+        steps:
+            - *checkout
+            - *record-test-checkout
+            - *setup-pnpm
+            - *setup-node
+            - *setup-bun
+            - name: Summarize the empty DB plan
+              if: ${{ (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') }}
+              run: echo 'The caller plan selected no database tests.' >> "$GITHUB_STEP_SUMMARY"
+            - name: Require cached DB job to pass
+              if: ${{ !cancelled() && inputs.db-shards == 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result != 'skipped' && needs.db-cache.result != 'success' }}
+              run: |
+                  echo '::error::The DB job did not pass.'
+                  exit 1
+            - name: Run pnpm ci:db
+              id: db-tests
+              shell: bash
+              env:
+                  DSP_CI_TEST_STAGE: db
+              run: *run-ci-stage
+              if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+            - *upload-mimir-results
+            - *expect-mimir-results
+            - *check-pnpm-store
+            - *download-shard-results
+            - *extract-shard-reports
+            - *summarize-shards
+            - *require-tested-shards
+
+    db-cache:
+        name: db tests with Turbo cache
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.db-shards == 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        permissions: *cache-permissions
+        outputs:
+            tested-commit: ${{ steps.db-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: ${{ inputs.db-timeout-minutes }}
+        services: *test-services
+        steps:
+            - *checkout
+            - *record-test-checkout
+            - *setup-pnpm
+            - *setup-node
+            - *setup-bun
+            - *prepare-turbo-cache
+            - *fetch-turbo-cache
+            - *fetch-turbo-cache-team
+            - *fetch-turbo-cache-token
+            - *fetch-turbo-cache-signature
+            - name: Run pnpm ci:db
+              id: db-tests
+              shell: bash
+              env:
+                  DSP_CI_TEST_STAGE: db
+              run: *run-ci-stage
+            - *upload-mimir-results
+            - *expect-mimir-results
+            - *check-pnpm-store
+
+    mark-tree:
+        name: mark passed PR tree
+        continue-on-error: true
+        needs: [gate, gate-cache, db, unit, browser]
+        if: >-
+            ${{ !cancelled() && inputs.main-tree-skip && !inputs.tool-mode &&
+                github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+                !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low'))) &&
+                (needs.gate-cache.result == 'success' || needs.gate.result == 'success') &&
+                inputs.db-selection != 'empty' && inputs.browser-selection != 'empty' &&
+                needs.db.result == 'success' &&
+                (inputs.unit-shards == 1 || needs.unit.result == 'success') &&
+                needs.browser.result == 'success' }}
+        permissions: *read-contents
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 5
+        steps:
+            - name: Check out the reusable workflow source
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  repository: ${{ job.workflow_repository }}
+                  ref: ${{ job.workflow_sha }}
+                  path: dsp
+                  persist-credentials: false
+            - name: Set up Node
+              uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+              with:
+                  node-version-file: dsp/package.json
+                  package-manager-cache: false
+            - name: Record the tested merge tree
+              id: marker
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  GATE_TESTED_COMMIT: ${{ needs.gate-cache.outputs.tested-commit || needs.gate.outputs.tested-commit }}
+                  DB_TESTED_COMMIT: ${{ needs.db.outputs.tested-commit }}
+                  UNIT_TESTED_COMMIT: ${{ (inputs.unit-shards == 1 && (needs.gate-cache.outputs.tested-commit || needs.gate.outputs.tested-commit)) || needs.unit.outputs.tested-commit }}
+                  BROWSER_TESTED_COMMIT: ${{ needs.browser.outputs.tested-commit }}
+                  CI_PROOF_INPUTS: ${{ toJSON(inputs) }}
+                  PRODUCER_JOB_ID: ${{ job.check_run_id }}
+              run: |
+                  for suite in DB UNIT BROWSER; do
+                      key="${suite}_TESTED_COMMIT"
+                      commit=${!key}
+                      if [[ ! "$GATE_TESTED_COMMIT" =~ ^[0-9a-f]{40}$ || ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+                          echo "::notice::Missing or unreadable checkout evidence (gate: ${GATE_TESTED_COMMIT:-missing}, $suite: ${commit:-missing})."
+                          exit 0
+                      fi
+                      if [[ "$commit" != "$GATE_TESTED_COMMIT" ]]; then
+                          echo "::notice::Gate and $suite tested different merge commits: $GATE_TESTED_COMMIT and $commit."
+                          exit 0
+                      fi
+                  done
+                  merge="$GATE_TESTED_COMMIT"
+                  if ! response=$(curl --fail --silent --show-error --retry 2 --max-time 10 \
+                      --header "Authorization: Bearer $GH_TOKEN" \
+                      --header "Accept: application/vnd.github+json" \
+                      "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/git/commits/$merge") || \
+                      ! metadata=$(jq -er --arg merge "$merge" --arg head "$PR_HEAD_SHA" '
+                          select(.sha == $merge and (.parents | length) == 2 and .parents[1].sha == $head) |
+                          [.tree.sha, .parents[0].sha] |
+                          select(all(.[]; type == "string" and test("^[0-9a-f]{40}$"))) | @tsv
+                      ' <<< "$response"); then
+                      echo "::notice::Could not verify tested merge commit $merge for PR head $PR_HEAD_SHA."
+                      exit 0
+                  fi
+                  read -r tree base <<< "$metadata"
+                  config=$(node dsp/scripts/ci-tree.mjs config)
+                  run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+                  jq -n --arg tree "$tree" --arg base "$base" --arg config "$config" \
+                      --arg merge "$merge" --arg url "$run_url" --argjson run "$GITHUB_RUN_ID" \
+                      --argjson attempt "$GITHUB_RUN_ATTEMPT" --argjson job "$PRODUCER_JOB_ID" \
+                      '{tree: $tree, base: $base, config: $config, mergeSha: $merge, url: $url,
+                        runId: $run, attempt: $attempt, jobId: $job}' > "$RUNNER_TEMP/ci-pass.json"
+                  echo "tree=$tree" >> "$GITHUB_OUTPUT"
+            - name: Upload the PR tree marker
+              id: upload-marker
+              if: steps.marker.outputs.tree != ''
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: ci-pass-${{ steps.marker.outputs.tree }}
+                  path: ${{ runner.temp }}/ci-pass.json
+                  retention-days: 7
+                  if-no-files-found: error
+                  overwrite: true
+            - name: Record marker provenance
+              if: steps.upload-marker.outcome == 'success'
+              shell: bash
+              env:
+                  ARTIFACT_ID: ${{ steps.upload-marker.outputs.artifact-id }}
+                  ARTIFACT_DIGEST: ${{ steps.upload-marker.outputs.artifact-digest }}
+              run: |
+                  # Bind the marker fields to the artifact that this job uploaded.
+                  receipt=$(jq -c --argjson id "$ARTIFACT_ID" --arg digest "$ARTIFACT_DIGEST" \
+                      '. + {artifactId: $id, digest: $digest}' "$RUNNER_TEMP/ci-pass.json")
+                  printf 'DSP_CI_TREE_PROOF %s\n' "$receipt"
+
+    submit-mimir:
+        name: Mimir
+        needs:
+            [
+                tree-proof,
+                gate,
+                gate-cache,
+                db,
+                db-cache,
+                db-shard,
+                db-shard-cache,
+                unit-shard,
+                unit-shard-cache,
+                browser-shard,
+                browser-shard-cache,
+            ]
+        # DSP's local reusable call follows the caller commit, including on PRs.
+        if: >-
+            ${{ !cancelled() && inputs.submit-mimir-results &&
+                (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+                (github.repository != 'Dusk-Studio/dsp' || ((github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')) }}
+        permissions:
+            actions: read
+            contents: read
+            id-token: write
+        uses: ./.github/workflows/submit-mimir.yml
+        with:
+            runner: ${{ inputs.runner }}
+            mimir-url: ${{ inputs.mimir-url }}
