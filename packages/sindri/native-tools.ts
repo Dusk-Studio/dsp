@@ -96,7 +96,9 @@ const lintReport = Schema.Struct({
                 Schema.Array(
                     Schema.Struct({
                         span: optional(
-                            Schema.Struct({ line: optional(Schema.Finite) }),
+                            Schema.Struct({
+                                line: optional(Schema.NullOr(Schema.Finite)),
+                            }),
                         ),
                     }),
                 ),
