@@ -34,6 +34,7 @@ catalog:
     "effect": "4.1.5"
     "fast-check": "3.23.2"
     "get-tsconfig": "4.14.3"
+    # Re-check Sindri's dist/plugins.js#pluginArgsMap seam before upgrading Knip.
     "knip": "6.45.1"
     "oxc-parser": "0.159.0"
     "oxc-resolver": "11.24.2"

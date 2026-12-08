@@ -10,7 +10,7 @@ import type { Diagnostic } from "./config.ts";
 const scripts = {
     oxfmt: () => new URL("../bin/oxfmt", import.meta.resolve("oxfmt")),
     oxlint: () => new URL("../bin/oxlint", import.meta.resolve("oxlint")),
-    knip: () => new URL("../bin/knip.js", import.meta.resolve("knip")),
+    knip: () => new URL("./knip-cli.ts", import.meta.url),
 };
 
 const runTool = Effect.fnUntraced(function* (

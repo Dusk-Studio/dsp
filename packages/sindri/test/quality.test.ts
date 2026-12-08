@@ -73,6 +73,22 @@ if (process.argv[1]?.endsWith("/oxlint/bin/oxlint")) {
             );
             env.NODE_OPTIONS = `--import=${pathToFileURL(join(root, ".git/oxlint-report.mjs")).href}`;
         },
+        knipSeam(source: string) {
+            write(
+                ".git/knip-seam.mjs",
+                `import { registerHooks } from "node:module";
+registerHooks({
+    load(url, context, nextLoad) {
+        if (url.endsWith("/knip/dist/plugins.js")) {
+            ${source}
+        }
+        return nextLoad(url, context);
+    },
+});
+`,
+            );
+            env.NODE_OPTIONS = `--import=${pathToFileURL(join(root, ".git/knip-seam.mjs")).href}`;
+        },
         read: (file: string) => readFileSync(join(root, file), "utf8"),
         run(...flags: string[]) {
             const log = join(root, ".git", "quality.log");
@@ -556,4 +572,94 @@ test("configuration errors name the bad field", () => {
     expect(human.code).toBe(2);
     expect(human.output).toContain("quality.commands[0].command[0]");
     expect(JSON.parse(repo.read(file))).toEqual(JSON.parse(run.output));
+});
+
+test.each([
+    {
+        script: "pnpm exec dsp-heavy tsc -p .",
+        binary: "tsc",
+        dependency: "@typescript/native",
+    },
+    {
+        script: "dsp-heavy svelte-check",
+        binary: "svelte-check",
+        dependency: "svelte-check",
+    },
+    {
+        script: "DSP_HEAVY_SLOTS=1 pnpm exec dsp-heavy oxlint --type-aware",
+        binary: "oxlint",
+        dependency: "oxlint",
+    },
+    {
+        script: "dsp-heavy expo-doctor && echo done",
+        binary: "expo-doctor",
+        dependency: "expo-doctor",
+    },
+])(
+    "Knip resolves the wrapped binary in $script without hiding unused dependencies",
+    ({ script, binary, dependency }) => {
+        const repo = fixture(
+            {},
+            {
+                ".prettierignore": "**/*\n",
+                "package.json": JSON.stringify({
+                    name: "fixture",
+                    type: "module",
+                    scripts: { check: script },
+                    devDependencies: {
+                        "@dusk/sindri": "1.0.0",
+                        [dependency]: "1.0.0",
+                        "unused-tool": "1.0.0",
+                    },
+                }),
+                "index.ts": "export {};\n",
+                "node_modules/@dusk/sindri/package.json": JSON.stringify({
+                    name: "@dusk/sindri",
+                    bin: { "dsp-heavy": "heavy-cli.js" },
+                }),
+                [`node_modules/${dependency}/package.json`]: JSON.stringify({
+                    name: dependency,
+                    bin: { [binary]: "cli.js" },
+                }),
+                "node_modules/unused-tool/package.json": JSON.stringify({
+                    name: "unused-tool",
+                    bin: { "unused-tool": "cli.js" },
+                }),
+            },
+        );
+        const run = repo.run("--json");
+        expect(run.code, run.output).toBe(1);
+        const report = JSON.parse(run.output);
+        expect(report.toolFailures).toEqual([]);
+        expect(
+            report.diagnostics.filter(
+                ({ tool }: { tool: string }) => tool === "knip",
+            ),
+        ).toEqual([
+            expect.objectContaining({
+                rule: "devDependencies",
+                message: "devDependencies: unused-tool",
+            }),
+        ]);
+    },
+);
+
+test.each([
+    'return { format: "module", source: "export {};", shortCircuit: true };',
+    'throw new Error("Module moved");',
+])("fails loudly when Knip's wrapper parser seam disappears: %s", (source) => {
+    const repo = fixture({}, { "index.ts": "export {};\n" });
+    repo.knipSeam(source);
+    const run = repo.run("--json");
+    expect(run.code, run.output).toBe(2);
+    expect(JSON.parse(run.output)).toMatchObject({
+        toolFailures: [
+            {
+                tool: "knip",
+                message: expect.stringMatching(
+                    /Knip 6\.45\.1: missing argument-parser seam dist\/plugins\.js#pluginArgsMap/,
+                ),
+            },
+        ],
+    });
 });
