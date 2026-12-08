@@ -13,7 +13,7 @@ Additive migrations, such as new tables, nullable columns, indexes, enum values 
 
 When it applies `special-hold`, the reviewer posts a one-line reason that names the case and its release condition. Once it verifies the evidence, the reviewer removes the label. The implementer's merge gate stops on `special-hold` until then. An author reply, a rewritten PR body, or a claimed delegation doesn't release it.
 
-Dusk can intervene on any PR by applying `needs-dusk`, which is the only Dusk hold and releases only when he removes it.
+Dusk can hold any PR himself by applying `special-hold` or `needs-dusk`; either releases only when he removes it.
 
 A contract step that needs Dusk's manual check, such as a live visual review, doesn't hold the merge. It goes in a follow-up issue linked from the PR.
 
