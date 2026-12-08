@@ -26,6 +26,23 @@ Database self-tests may create or modify only `dusk_shared_test` and databases n
 - A change that alters behavior updates the doc that owns that behavior in the same commit or PR. The table below names each owner.
 - Run whole-suite checks such as `pnpm test` once at the end of a large change, not between steps.
 
+## Heavy local checks
+
+Wrap local test, typecheck and build runs with `pnpm exec dsp-heavy <cmd> [args…]`,
+for example `pnpm exec dsp-heavy pnpm test:unit`. `@dusk/sindri` ships the bin.
+`sindri quality` takes a slot automatically; children reuse an inherited slot.
+Full suites belong in CI.
+
+Jobs share three slots per host user under `${XDG_CACHE_HOME:-~/.cache}/dsp-heavy/slot-<i>`.
+Keep the same cache directory and `DSP_HEAVY_SLOTS` across worktrees. Set
+`DSP_HEAVY_SLOTS` to a positive integer to change the cap, or `0` for unlimited.
+With `CI=true`, unset or empty means unlimited; an explicit positive count still
+limits CI. Slots use Linux `flock` and Bash >=5.1. A waiting job reports holders
+once, then blocks without polling. Slot files hold best-effort PID and command
+info, not ownership. The wrapper alone holds the lock descriptor, forwards signals,
+waits for the command and returns its exit status. The command and its descendants
+never inherit the lock. The slot frees when the command exits or the wrapper dies.
+
 ## Read before you touch
 
 | Topic                                                                  | Read first                                              |

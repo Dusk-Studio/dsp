@@ -2,6 +2,7 @@
     "name": "@dusk/sindri",
     "private": true,
     "bin": {
+        "dsp-heavy": "./heavy-cli.ts",
         "sindri": "./cli.ts"
     },
     "type": "module",

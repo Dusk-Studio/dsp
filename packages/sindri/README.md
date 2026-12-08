@@ -16,6 +16,26 @@ Add a root script `"quality": "sindri quality"`. With Turborepo, register `"//#q
 
 For a pre-commit hook, put `pnpm exec sindri quality --staged` in an executable `.githooks/pre-commit` and add `git config core.hooksPath .githooks` to the product's `prepare` script.
 
+## Heavy local checks
+
+Wrap local test, typecheck and build runs with `pnpm exec dsp-heavy <cmd> [args…]`,
+for example `pnpm exec dsp-heavy pnpm test:unit`. `@dusk/sindri` ships the bin.
+After a submodule re-pin adds this bin, run `pnpm install --force` from the product
+root to refresh workspace bin links.
+
+`sindri quality` takes a slot automatically; children reuse an inherited slot.
+Full suites belong in CI.
+
+Jobs share three slots per host user under `${XDG_CACHE_HOME:-~/.cache}/dsp-heavy/slot-<i>`.
+Keep the same cache directory and `DSP_HEAVY_SLOTS` across worktrees. Set
+`DSP_HEAVY_SLOTS` to a positive integer to change the cap, or `0` for unlimited.
+With `CI=true`, unset or empty means unlimited; an explicit positive count still
+limits CI. Slots use Linux `flock` and Bash >=5.1. A waiting job reports holders
+once, then blocks without polling. Slot files hold best-effort PID and command
+info, not ownership. The wrapper alone holds the lock descriptor, forwards signals,
+waits for the command and returns its exit status. The command and its descendants
+never inherit the lock. The slot frees when the command exits or the wrapper dies.
+
 ## Config
 
 Sindri imports `sindri.config.ts` from the Git root, even when run from a nested directory.
