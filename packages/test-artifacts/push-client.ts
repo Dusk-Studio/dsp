@@ -15,6 +15,7 @@ import type { Report } from "./report-schema.ts";
 export class PushError extends Data.TaggedError("PushError")<{
     message: string;
     status?: number;
+    retryable?: boolean;
 }> {}
 
 export interface PushDestination {
@@ -59,40 +60,94 @@ function baseUrl(value: string) {
     return Effect.succeed(url.href.replace(/\/+$/u, ""));
 }
 
-const post = Effect.fnUntraced(function* (
-    base: string,
-    apiKey: string,
-    route: string,
-    body: unknown,
-) {
-    const response = yield* Effect.tryPromise({
-        try: (signal) =>
-            fetch(base + route, {
-                method: "POST",
-                headers: {
-                    "x-api-key": apiKey,
-                    "content-type": "application/json",
-                },
-                redirect: "error",
-                body: JSON.stringify(body),
-                signal,
-            }),
-        catch: () =>
-            new PushError({
-                message: `Cannot reach Mimir at ${base} (${route})`,
-            }),
-    });
-    if (response.ok) return response;
-    const problem: unknown = yield* Effect.promise(() =>
-        response.json().catch(() => null),
+function networkFailure(error: unknown): boolean {
+    if (!(error instanceof Error)) return false;
+    const code = Schema.is(Schema.Struct({ code: Schema.String }))(error)
+        ? error.code
+        : undefined;
+    return (
+        [
+            "ECONNREFUSED",
+            "ECONNRESET",
+            "ENETUNREACH",
+            "EHOSTUNREACH",
+            "EAI_AGAIN",
+            "ENOTFOUND",
+            "EPIPE",
+            "UND_ERR_SOCKET",
+        ].includes(code ?? "") ||
+        (error.cause instanceof Error && networkFailure(error.cause))
     );
-    return yield* new PushError({
-        message: isApiError(problem)
-            ? problem.error
-            : `Mimir returned HTTP ${response.status} (${route})`,
-        status: response.status,
-    });
+}
+
+// Keep fetch and the complete response body inside one interruptible operation.
+const request = Effect.fnUntraced(function* (
+    url: string,
+    init: RequestInit,
+    stage: string,
+    seconds: number,
+) {
+    return yield* Effect.tryPromise({
+        try: async (signal) => {
+            const response = await fetch(url, {
+                ...init,
+                redirect: "error",
+                signal,
+            });
+            const text = await response.text();
+            if (!response.ok) {
+                let problem: unknown;
+                try {
+                    problem = JSON.parse(text);
+                } catch {
+                    problem = null;
+                }
+                throw new PushError({
+                    message: `${stage}: ${isApiError(problem) ? problem.error : `HTTP ${response.status}`}`,
+                    status: response.status,
+                    retryable:
+                        response.status === 429 ||
+                        (response.status >= 500 && response.status < 600),
+                });
+            }
+            return text;
+        },
+        catch: (error) =>
+            error instanceof PushError
+                ? error
+                : new PushError({
+                      message: `${stage}: could not complete request or read response body`,
+                      retryable: networkFailure(error),
+                  }),
+    }).pipe(
+        Effect.timeout(`${seconds} seconds`),
+        Effect.catchTag("TimeoutError", () =>
+            Effect.fail(
+                new PushError({
+                    message: `${stage}: timed out after ${seconds}s`,
+                }),
+            ),
+        ),
+        Effect.retry({
+            times: 2,
+            schedule: Schedule.exponential("1 second"),
+            while: (error) => error.retryable === true,
+        }),
+    );
 });
+
+function post(base: string, apiKey: string, route: string, body: unknown) {
+    return request(
+        base + route,
+        {
+            method: "POST",
+            headers: { "x-api-key": apiKey, "content-type": "application/json" },
+            body: JSON.stringify(body),
+        },
+        `Mimir POST ${route}`,
+        30,
+    );
+}
 
 const uploadAttachment = Effect.fnUntraced(function* (
     base: string,
@@ -117,33 +172,17 @@ const uploadAttachment = Effect.fnUntraced(function* (
     if (!url || url.username || url.password)
         return yield* new PushError({ message: "Invalid signed upload URL" });
     const bytes = yield* fs.readFile(file);
-    const response = yield* Effect.tryPromise({
-        try: (signal) =>
-            fetch(item.url, {
-                method: "PUT",
-                headers: { "content-type": item.contentType },
-                body: new Uint8Array(bytes),
-                redirect: "error",
-                signal,
-            }),
-        catch: () =>
-            new PushError({ message: "Could not reach attachment storage" }),
-    });
-    if (!response.ok)
-        return yield* new PushError({
-            message: `Storage returned HTTP ${response.status}`,
-            status: response.status,
-        });
-    yield* post(base, apiKey, "/api/reports/attachments/stored", {
-        id: item.id,
-    }).pipe(
-        Effect.retry({
-            times: 1,
-            schedule: Schedule.spaced("1 second"),
-            while: ({ status }) =>
-                status === undefined || status === 429 || status >= 500,
-        }),
+    yield* request(
+        item.url,
+        {
+            method: "PUT",
+            headers: { "content-type": item.contentType },
+            body: new Uint8Array(bytes),
+        },
+        "Attachment PUT",
+        60,
     );
+    yield* post(base, apiKey, "/api/reports/attachments/stored", { id: item.id });
 });
 
 export const pushReport = Effect.fnUntraced(function* (
@@ -180,14 +219,7 @@ export const pushReport = Effect.fnUntraced(function* (
             ),
         );
         const response = yield* post(base, apiKey, "/api/reports", body);
-        const { attachments } = yield* Effect.tryPromise({
-            try: () => response.text(),
-            catch: () =>
-                new PushError({
-                    message: "Could not read Mimir report response",
-                }),
-        }).pipe(
-            Effect.flatMap(decodeResponse),
+        const { attachments } = yield* decodeResponse(response).pipe(
             Effect.mapError(
                 (cause) =>
                     new PushError({
@@ -195,23 +227,21 @@ export const pushReport = Effect.fnUntraced(function* (
                     }),
             ),
         );
-        const pendingAttachments: { path: string; message: string }[] = [];
-        for (const item of attachments) {
-            yield* uploadAttachment(base, apiKey, directory, item).pipe(
-                Effect.catch((error) =>
-                    Effect.sync(() => {
-                        pendingAttachments.push({
+        const failures = yield* Effect.forEach(
+            attachments,
+            (item) =>
+                uploadAttachment(base, apiKey, directory, item).pipe(
+                    Effect.as(undefined),
+                    Effect.catch((error) =>
+                        Effect.succeed({
                             path: item.path,
-                            message:
-                                error instanceof PushError &&
-                                error.status !== undefined
-                                    ? `HTTP ${error.status}: ${error.message}`
-                                    : error.message,
-                        });
-                    }),
+                            message: error.message,
+                        }),
+                    ),
                 ),
-            );
-        }
+            { concurrency: 4 },
+        );
+        const pendingAttachments = failures.filter((item) => item !== undefined);
         const { status, project, id } = body.report;
         const snapshot: PushSnapshot = {
             status,
@@ -220,6 +250,10 @@ export const pushReport = Effect.fnUntraced(function* (
             pendingAttachments,
         };
         options.onSnapshot?.(snapshot);
+        if (pendingAttachments.length)
+            return yield* new PushError({
+                message: `${pendingAttachments.length} pending attachment(s): ${pendingAttachments.map((item) => `${item.path}: ${item.message}`).join("; ")}`,
+            });
         if (!options.follow || status !== "running") return snapshot;
         yield* Effect.sleep("3 seconds");
     }

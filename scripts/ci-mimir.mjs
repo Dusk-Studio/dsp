@@ -16,7 +16,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { mimirConfig, pushReport, pushSindriResults } from "@dusk/test-artifacts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Effect, Schedule, Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 const decodeConfig = Schema.decodeUnknownSync(
     Schema.fromJsonString(mimirConfig),
@@ -51,19 +51,7 @@ function errorMessage(error) {
 async function submit(label, jobId, effect, warn, reportId) {
     try {
         const result = await Effect.runPromise(
-            effect.pipe(
-                Effect.provide(NodeServices.layer),
-                Effect.timeout("15 seconds"),
-                Effect.retry({
-                    times: 2,
-                    schedule: Schedule.spaced("2 seconds"),
-                    while: (error) =>
-                        error._tag === "TimeoutError" ||
-                        error.message.startsWith("Cannot reach Mimir") ||
-                        error.status === 429 ||
-                        error.status >= 500,
-                }),
-            ),
+            effect.pipe(Effect.provide(NodeServices.layer)),
         );
         return { result };
     } catch (error) {
@@ -145,11 +133,6 @@ async function submitArchive(destination, directory, ci, sha, branch, warn) {
         );
         if (!submission) continue;
         reportsAccepted++;
-        for (const attachment of submission.result.pendingAttachments) {
-            warn(
-                `Report ${report.name} for GitHub job ${ci.jobId}, pending attachment ${attachment.path}: ${attachment.message}`,
-            );
-        }
     }
     return {
         reportsFound: reports.length,

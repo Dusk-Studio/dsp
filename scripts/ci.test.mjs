@@ -1359,7 +1359,7 @@ await test("failed quality leaves its result and unit reports for retries and ar
 await test("a rejected report warns with the HTTP status and API message", async (t) => {
     const warn = t.mock.method(console, "warn", () => {});
     const { reportId, summary } = await runGate(0, { reportStatus: 409 });
-    const prefix = `Mimir: Report ${reportId} for GitHub job 456: HTTP 409: Report uses`;
+    const prefix = `Mimir: Report ${reportId} for GitHub job 456: HTTP 409: Mimir POST /api/reports: Report uses`;
     assert.deepEqual(
         warn.mock.calls.map(({ arguments: args }) => args),
         [[`::warning::${prefix} <invalid kind> (100%25) ***`]],
