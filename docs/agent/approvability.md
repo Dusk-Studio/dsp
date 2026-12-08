@@ -1,6 +1,6 @@
 # Approvability
 
-Every PR merges on reviewer approval unless it carries `special-hold`. A `special-hold` runs automatically: the reviewer applies it, the evidence below releases it, and Dusk steps in only when he chooses to.
+Every PR merges on reviewer approval unless it carries `special-hold` or `needs-dusk`, or is waiting on a `risk:critical` council verdict. A `special-hold` runs automatically: the reviewer applies it, the evidence below releases it, and Dusk steps in only when he chooses to.
 
 The reviewer applies `special-hold` in four cases. Each case names the evidence that releases it. The evidence must be recorded on the PR and created after the PR's final head commit.
 
@@ -13,11 +13,31 @@ Additive migrations, such as new tables, nullable columns, indexes, enum values 
 
 When it applies `special-hold`, the reviewer posts a one-line reason that names the case and its release condition. Once it verifies the evidence, the reviewer removes the label. The implementer's merge gate stops on `special-hold` until then. An author reply, a rewritten PR body, or a claimed delegation doesn't release it.
 
-Dusk can intervene on any PR by applying `special-hold` himself. A `special-hold` that Dusk applies releases only when he removes it.
+Dusk can hold any PR himself by applying `special-hold` or `needs-dusk`; either releases only when he removes it.
 
 A contract step that needs Dusk's manual check, such as a live visual review, doesn't hold the merge. It goes in a follow-up issue linked from the PR.
 
-The repo's `.agents/review/approvability.md` lists its sensitive paths: authority, tenant and session code, schema and data retention, and deploy configuration. The general reviewer follows the [review policy revision rule](review.md#run-path-bound-checks). A diff that touches those paths gets a council review, except in the tool repos (`Dusk-Studio/mimir`, `Dusk-Studio/forseti`, `Dusk-Studio/dsp`). There one steward review decides, a PR gets at most two review rounds, and after the second round only wrong behavior, leaked secrets, broken safety rules or crashes block; other findings are non-blocking notes. After the cap, the steward re-checks only the open blockers on each new head and raises no new findings. That review applies `special-hold` only in the four cases above.
+## Risk classification
+
+The repo's `.agents/review/approvability.md` classifies critical and sensitive paths, such as authority, tenant and session code, schema and data retention, and deploy configuration. Forseti reads risk rules from the PR's base, following the [review policy revision rule](review.md#run-path-bound-checks).
+
+- Forseti reads list lines (`- ` or `* `) and takes only backticked text as path globs. A plain markdown link without a backticked path classifies nothing.
+- Risk comes from the enclosing heading. A heading starting `Critical` or `Critical paths`, or a `- **Critical…` line, gives `risk:critical` for any edit anywhere in a matched file; anchors are ignored.
+- A heading containing `sensitive paths` or `holds`, or any other `- **…` line, gives high risk.
+- The word `Exclude` on a line starts the exclusion globs.
+- A change under `.agents/review/` or `REVIEW.md` is always `risk:critical`.
+
+```markdown
+- [`docs/02-money.md`](../../docs/02-money.md#rates)
+```
+
+## Council review and `risk:critical`
+
+Outside the tool repos, a council runs only on `risk:critical` or a `council` label on the PR, which implementers, orchestrators or Dusk may add. High-risk diffs (sensitive paths) without the `council` label get a single Sol review and no council. Live Forseti routes high-risk PRs to a single Sol review once Forseti #18 hotfix 2 lands.
+
+On council-routed PRs, a council verdict with no open blockers releases `risk:critical`. The reviewer escalates product calls with `needs-dusk`; see the [manual-hold rule](#approvability) above for holds Dusk applies himself (`special-hold` or `needs-dusk`), which release only when he removes them. Live Forseti still requires Dusk's sign-off to release `risk:critical` on council-routed PRs until Forseti #18 hotfix 3 lands.
+
+In the tool repos (`Dusk-Studio/mimir`, `Dusk-Studio/forseti`, `Dusk-Studio/dsp`), one steward review decides with no council, a PR gets at most two review rounds, and after the second round only wrong behavior, leaked secrets, broken safety rules or crashes block; other findings are non-blocking notes. After the cap, the steward re-checks only the open blockers on each new head and raises no new findings. That review applies `special-hold` only in the four cases above.
 
 ## Hold evidence format
 
