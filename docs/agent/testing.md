@@ -4,6 +4,10 @@
 
 Wrap local test, typecheck and build runs with `pnpm exec dsp-heavy <cmd> [args…]`,
 for example `pnpm exec dsp-heavy pnpm test:unit`. `@dusk/sindri` ships the bin.
+Leaf scripts can be wrapped too; Sindri's Knip check resolves the wrapped binary.
+Turbo callers must include `DSP_HEAVY_ACTIVE`, `DSP_HEAVY_SLOTS` and `XDG_CACHE_HOME`
+in `turbo.json`'s `globalPassThroughEnv`; strict env mode otherwise strips the
+inherited slot and cache settings, so wrapped leaves can deadlock behind their parent.
 `sindri quality` takes a slot automatically; children reuse an inherited slot.
 Full suites belong in CI.
 
