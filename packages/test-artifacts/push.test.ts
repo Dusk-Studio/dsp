@@ -184,8 +184,19 @@ it("leaves traversal and symlink escapes pending without uploading either file",
             });
         });
         vi.stubGlobal("fetch", send);
-        const result = yield* pushReport(destination, { directory });
-        expect(result.pendingAttachments.map(({ path }) => path)).toEqual(paths);
+        const result = yield* Effect.result(
+            pushReport(destination, { directory }),
+        );
+        expect(result).toMatchObject({
+            _tag: "Failure",
+            failure: {
+                message: expect.stringContaining("2 pending attachment(s)"),
+            },
+        });
+        if (result._tag === "Failure") {
+            for (const path of paths)
+                expect(result.failure.message).toContain(path);
+        }
         expect(send).toHaveBeenCalledTimes(1);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
