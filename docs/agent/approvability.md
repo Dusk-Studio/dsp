@@ -33,6 +33,12 @@ The repo's `.agents/review/approvability.md` classifies critical and sensitive p
 
 A `greenfield: true` line in the repo's `.agents/review/approvability.md`, read from the PR base, turns findings about compatibility with pre-launch state into follow-up notes in every slot, including `money-movement`. That covers old rows, old browser or client storage, earlier deploys, and published pre-launch builds. Every other `money-movement` or `tenant-authority` blocker, `needs-dusk`, `risk:critical`, and the other hold cases are unchanged. Removing the line at launch restores normal review.
 
+Write the flag as `greenfield: true` on its own unindented line, with only trailing whitespace allowed and outside any code fence; a quoted example, a list item, or an indented line doesn't count. The fenced copy below is illustrative only:
+
+```markdown
+greenfield: true
+```
+
 ## Council review and `risk:critical`
 
 Outside the tool repos, a council runs only on `risk:critical` or a `council` label on the PR, which implementers, orchestrators or Dusk may add. High-risk diffs (sensitive paths) without the `council` label get a single Sol review and no council.
