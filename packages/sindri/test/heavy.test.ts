@@ -21,7 +21,18 @@ const children: ChildProcessWithoutNullStreams[] = [];
 afterEach(async () => {
     await Promise.all(
         children.splice(0).map(async (child) => {
-            child.kill("SIGKILL");
+            if (child.pid !== undefined) {
+                try {
+                    process.kill(-child.pid, "SIGKILL");
+                } catch (error) {
+                    if (
+                        !(error instanceof Error) ||
+                        !("code" in error) ||
+                        error.code !== "ESRCH"
+                    )
+                        throw error;
+                }
+            }
             await closed(child);
         }),
     );
@@ -55,6 +66,7 @@ function run(
     entry = cli,
 ) {
     const child = spawn(bun, [entry, ...command], {
+        detached: true,
         cwd: root,
         env: {
             ...process.env,
@@ -120,6 +132,42 @@ test("SIGKILL frees the descriptor lock", async () => {
     await expect.poll(next.stdout).toMatch(/\d+/);
 });
 
+test.each(["exit", "SIGKILL"])(
+    "background descendants cannot keep the slot after command %s",
+    async (end) => {
+        const root = cache();
+        const parent = run(
+            root,
+            [
+                "bash",
+                "-c",
+                'sleep 300 >/dev/null 2>&1 & echo "$! $$"; if [[ "$1" == SIGKILL ]]; then read -r; fi',
+                "holder",
+                end,
+            ],
+            { DSP_HEAVY_SLOTS: "1" },
+        );
+        await expect.poll(parent.stdout).toMatch(/\d+ \d+/);
+        const [background, command] = parent
+            .stdout()
+            .trim()
+            .split(" ")
+            .map(Number);
+        if (background === undefined || command === undefined)
+            throw new Error("Missing child PIDs");
+        if (end === "SIGKILL") process.kill(command, "SIGKILL");
+        expect(await closed(parent.child)).toEqual(
+            end === "SIGKILL"
+                ? { code: null, signal: "SIGKILL" }
+                : { code: 0, signal: null },
+        );
+        expect(() => process.kill(background, 0)).not.toThrow();
+        const next = holder(root, "after-background", { DSP_HEAVY_SLOTS: "1" });
+        await expect.poll(next.stdout).toMatch(/\d+/);
+        expect(() => process.kill(background, 0)).not.toThrow();
+    },
+);
+
 test("a canceled waiter exits by signal and leaves no claimed slot", async () => {
     const root = cache();
     const first = holder(root, "holder", { DSP_HEAVY_SLOTS: "1" });
@@ -140,22 +188,32 @@ test("a canceled waiter exits by signal and leaves no claimed slot", async () =>
     expect(next.stdout()).toBe("ran\n");
 });
 
-test("exec preserves PID, stdio, exit status, and signals", async () => {
+test("preserves stdio and exit status and forwards signals", async () => {
     const result = run(cache(), [
         "node",
         "-e",
-        'console.log(process.pid); console.error("stderr"); process.exit(37)',
+        'console.log(process.ppid); console.error("stderr"); process.exit(37)',
     ]);
     expect(await closed(result.child)).toEqual({ code: 37, signal: null });
     expect(result.stdout().trim()).toBe(String(result.child.pid));
     expect(result.stderr().trim()).toBe("stderr");
-    const signaled = holder(cache(), "signaled");
-    await expect.poll(signaled.stdout).toMatch(/\d+/);
-    signaled.child.kill("SIGTERM");
-    expect(await closed(signaled.child)).toEqual({
-        code: null,
-        signal: "SIGTERM",
-    });
+    const numeric = run(cache(), ["node", "-e", "process.exit(143)"]);
+    expect(await closed(numeric.child)).toEqual({ code: 143, signal: null });
+    const forwarded: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGUSR2"];
+    for (const signal of forwarded) {
+        const signaled = holder(cache(), "signaled");
+        await expect.poll(signaled.stdout).toMatch(/\d+/);
+        signaled.child.kill(signal);
+        expect(await closed(signaled.child)).toEqual({ code: null, signal });
+    }
+    const handled = run(cache(), [
+        "node",
+        "-e",
+        'process.on("SIGTERM", () => process.exit(19)); console.log("ready"); process.stdin.resume()',
+    ]);
+    await expect.poll(handled.stdout).toContain("ready");
+    handled.child.kill("SIGTERM");
+    expect(await closed(handled.child)).toEqual({ code: 19, signal: null });
     const self = run(cache(), [
         "node",
         "-e",

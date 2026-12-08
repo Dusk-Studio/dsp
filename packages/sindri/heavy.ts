@@ -2,8 +2,8 @@ import { homedir } from "node:os";
 import { execve } from "node:process";
 import { fileURLToPath } from "node:url";
 
-// Bash keeps open lock descriptors across exec. Competing blocking flock children
-// share those descriptors, so wait -n can select whichever slot frees first.
+// Blocking flock children share the wrapper's descriptors so wait -n can select
+// whichever slot frees first. The command never inherits the winning descriptor.
 export function enterHeavySlot(command: string[]): void {
     if (process.env.DSP_HEAVY_ACTIVE === "1") return;
     const configured = process.env.DSP_HEAVY_SLOTS;
@@ -26,6 +26,8 @@ export function enterHeavySlot(command: string[]): void {
             fileURLToPath(new URL("./heavy.sh", import.meta.url)),
             count,
             `${cache}/dsp-heavy`,
+            process.execPath,
+            fileURLToPath(new URL("./heavy-cli.ts", import.meta.url)),
             ...command,
         ],
         env,

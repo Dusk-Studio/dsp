@@ -32,7 +32,9 @@ Keep the same cache directory and `DSP_HEAVY_SLOTS` across worktrees. Set
 With `CI=true`, unset or empty means unlimited; an explicit positive count still
 limits CI. Slots use Linux `flock` and Bash >=5.1. A waiting job reports holders
 once, then blocks without polling. Slot files hold best-effort PID and command
-info, not ownership; the open file descriptor owns the lock until the command exits.
+info, not ownership. The wrapper alone holds the lock descriptor, forwards signals,
+waits for the command and returns its exit status. The command and its descendants
+never inherit the lock. The slot frees when the command exits or the wrapper dies.
 
 ## Config
 

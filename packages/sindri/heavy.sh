@@ -2,7 +2,9 @@
 set -eu
 count=$1
 cache=$2
-shift 2
+runtime=$3
+entrypoint=$4
+shift 4
 mkdir -p -- "$cache"
 declare -a descriptors=()
 declare -A candidates=()
@@ -55,5 +57,6 @@ done
 printf -v command '%q ' "$@"
 printf 'PID %s %s\n' "$$" "$command" > "$cache/slot-$slot"
 export DSP_HEAVY_ACTIVE=1
+export DSP_HEAVY_SUPERVISE=1
 trap - INT TERM HUP
-exec "$@"
+exec "$runtime" "$entrypoint" "$@"
