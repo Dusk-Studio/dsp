@@ -6,6 +6,7 @@ import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { Cause, Effect, Exit, FileSystem } from "effect";
 
+import { enterHeavySlot } from "./heavy.ts";
 import { ConfigError, loadSindriConfig } from "./index.ts";
 import { runQuality } from "./quality.ts";
 
@@ -144,6 +145,19 @@ const main = Effect.fnUntraced(function* (args: string[]) {
         ),
     );
 });
+
+if (
+    process.argv[2] === "quality" &&
+    !process.argv.includes("--help") &&
+    !process.argv.includes("-h")
+) {
+    try {
+        enterHeavySlot([process.execPath, ...process.argv.slice(1)]);
+    } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(2);
+    }
+}
 
 BunRuntime.runMain(
     main(process.argv.slice(2)).pipe(Effect.provide(BunServices.layer)),
