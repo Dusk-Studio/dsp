@@ -31,11 +31,19 @@ The repo's `.agents/review/approvability.md` classifies critical and sensitive p
 - [`docs/02-money.md`](../../docs/02-money.md#rates)
 ```
 
+A `greenfield: true` line in the repo's `.agents/review/approvability.md`, read from the PR base, turns findings about compatibility with pre-launch state into follow-up notes in every slot, including `money-movement`. That covers old rows, old browser or client storage, earlier deploys, and published pre-launch builds. Every other `money-movement` or `tenant-authority` blocker, `needs-dusk`, `risk:critical`, and the other hold cases are unchanged. Removing the line at launch restores normal review.
+
+Write the flag as `greenfield: true` on its own unindented line, with only trailing whitespace allowed and outside any code fence; a quoted example, a list item, or an indented line doesn't count. The fenced copy below is illustrative only:
+
+```markdown
+greenfield: true
+```
+
 ## Council review and `risk:critical`
 
-Outside the tool repos, a council runs only on `risk:critical` or a `council` label on the PR, which implementers, orchestrators or Dusk may add. High-risk diffs (sensitive paths) without the `council` label get a single Sol review and no council. Live Forseti routes high-risk PRs to a single Sol review once Forseti #18 hotfix 2 lands.
+Outside the tool repos, a council runs only on `risk:critical` or a `council` label on the PR, which implementers, orchestrators or Dusk may add. High-risk diffs (sensitive paths) without the `council` label get a single Sol review and no council.
 
-On council-routed PRs, a council verdict with no open blockers releases `risk:critical`. The reviewer escalates product calls with `needs-dusk`; see the [manual-hold rule](#approvability) above for holds Dusk applies himself (`special-hold` or `needs-dusk`), which release only when he removes them. Live Forseti still requires Dusk's sign-off to release `risk:critical` on council-routed PRs until Forseti #18 hotfix 3 lands.
+On council-routed PRs, a council verdict with no open blockers releases `risk:critical`. The reviewer escalates product calls with `needs-dusk`; see the [manual-hold rule](#approvability) above for holds Dusk applies himself (`special-hold` or `needs-dusk`), which release only when he removes them.
 
 In the tool repos (`Dusk-Studio/mimir`, `Dusk-Studio/forseti`, `Dusk-Studio/dsp`), one steward review decides with no council, a PR gets at most two review rounds, and after the second round only wrong behavior, leaked secrets, broken safety rules or crashes block; other findings are non-blocking notes. After the cap, the steward re-checks only the open blockers on each new head and raises no new findings. That review applies `special-hold` only in the four cases above.
 
