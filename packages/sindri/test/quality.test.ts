@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, expect, test } from "vitest";
 
@@ -56,9 +56,23 @@ function fixture(config: Record<string, unknown>, files: Record<string, string>)
         "-m",
         "fixture",
     );
+    const env = { ...process.env };
     return {
         git,
         write,
+        oxlintReport(output: string) {
+            write(".git/oxlint-report.json", output);
+            write(
+                ".git/oxlint-report.mjs",
+                `import { readFileSync, writeFileSync } from "node:fs";
+if (process.argv[1]?.endsWith("/oxlint/bin/oxlint")) {
+    writeFileSync(1, readFileSync(new URL("./oxlint-report.json", import.meta.url)));
+    process.exit(1);
+}
+`,
+            );
+            env.NODE_OPTIONS = `--import=${pathToFileURL(join(root, ".git/oxlint-report.mjs")).href}`;
+        },
         read: (file: string) => readFileSync(join(root, file), "utf8"),
         run(...flags: string[]) {
             const log = join(root, ".git", "quality.log");
@@ -67,6 +81,7 @@ function fixture(config: Record<string, unknown>, files: Record<string, string>)
             try {
                 const result = spawnSync("bun", [cli, ...args], {
                     cwd: root,
+                    env,
                     stdio: ["ignore", fd, fd],
                     timeout: 10_000,
                 });
@@ -78,6 +93,82 @@ function fixture(config: Record<string, unknown>, files: Record<string, string>)
         },
     };
 }
+
+test("decodes large Oxlint reports with null locations before selecting staged findings", () => {
+    const repo = fixture(
+        {},
+        {
+            ".prettierignore": "**/*\n",
+            "staged.ts": "export {};\n",
+            "untouched.ts": "export {};\n",
+        },
+    );
+    const diagnostics = Array.from({ length: 1322 }, (_, index) => ({
+        code: "typescript(strict-boolean-expressions)",
+        filename: index === 0 ? "staged.ts" : "untouched.ts",
+        message: `Unexpected any value in conditional. ${"detail ".repeat(120)}`,
+        labels: [
+            {
+                span: {
+                    offset: index,
+                    length: 1,
+                    line: index === 0 || index === 1321 ? null : index + 1,
+                    column: null,
+                },
+            },
+        ],
+    }));
+    repo.oxlintReport(JSON.stringify({ diagnostics }));
+    const full = repo.run("--json");
+    expect(full.code, full.output).toBe(1);
+    expect(JSON.parse(full.output)).toMatchObject({ toolFailures: [] });
+    expect(JSON.parse(full.output).diagnostics).toHaveLength(1322);
+    repo.write("staged.ts", "// Selected change\nexport {};\n");
+    repo.git("add", "staged.ts");
+    const staged = repo.run("--staged", "--json");
+    expect(staged.code, staged.output).toBe(1);
+    expect(JSON.parse(staged.output)).toMatchObject({
+        diagnostics: [
+            {
+                checkKey: "builtin:oxlint",
+                tool: "oxlint",
+                rule: "typescript/strict-boolean-expressions",
+                file: "staged.ts",
+                line: 1,
+            },
+        ],
+        toolFailures: [],
+    });
+    repo.write("staged.ts", "export {};\n");
+    repo.git("add", "staged.ts");
+    const empty = repo.run("--staged", "--json");
+    expect(empty.code, empty.output).toBe(0);
+    expect(JSON.parse(empty.output)).toMatchObject({
+        diagnostics: [],
+        toolFailures: [],
+    });
+});
+
+test("keeps malformed Oxlint reports as tool failures in staged mode", () => {
+    const repo = fixture({}, { "untouched.ts": "export {};\n" });
+    for (const output of [
+        "{ invalid JSON",
+        JSON.stringify({ diagnostics: [{ filename: "untouched.ts" }] }),
+    ]) {
+        repo.oxlintReport(output);
+        const run = repo.run("--staged", "--json");
+        expect(run.code, run.output).toBe(2);
+        expect(JSON.parse(run.output)).toMatchObject({
+            diagnostics: [],
+            toolFailures: [
+                {
+                    tool: "oxlint",
+                    message: expect.stringContaining("invalid JSON report"),
+                },
+            ],
+        });
+    }
+});
 
 test("reports resolved graph violations at the importing line", () => {
     const repo = fixture(

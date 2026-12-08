@@ -259,6 +259,8 @@ Treat keys as opaque strings. Built-in keys are `builtin:<name>`. Command keys a
 | 2    | A tool failure, a config error, a usage error or a crash. A tool failure wins over findings. |
 | 130  | Interrupted by SIGINT or SIGTERM                                                             |
 
+Oxlint exit 1 with a decoded report counts as findings. A diagnostic with a null or missing line uses line 1. Partial runs filter decoded findings to the selected paths; findings outside those paths do not fail the run.
+
 A tool failure means a tool exited unexpectedly or printed a report Sindri could not decode, such as an invalid `.oxlintrc.json`. On exit 2 without a report, `--json` prints `{ "error": { "code", "message", "file"?, "path"? } }`. `code` is `CONFIG_ERROR`, `USAGE_ERROR` or `EXECUTION_ERROR`. A config error names the config file and the field path, such as `<root>/sindri.config.ts:quality.exceptions[0].files: expected at least one counted file`.
 
 ## API
