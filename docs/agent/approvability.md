@@ -35,7 +35,7 @@ The repo's `.agents/review/approvability.md` classifies critical and sensitive p
 
 Outside the tool repos, a council runs only on `risk:critical` or a `council` label on the PR, which implementers, orchestrators or Dusk may add. High-risk diffs (sensitive paths) without the `council` label get a single Sol review and no council. Live Forseti routes high-risk PRs to a single Sol review once Forseti #18 hotfix 2 lands.
 
-A council verdict with no open blockers releases `risk:critical`, and `needs-dusk` is the only Dusk hold. Live Forseti still requires Dusk's sign-off to release `risk:critical` until Forseti #18 hotfix 3 lands.
+On council-routed PRs, a council verdict with no open blockers releases `risk:critical`. The reviewer escalates product calls with `needs-dusk`; see the [manual-hold rule](#approvability) above for holds Dusk applies himself (`special-hold` or `needs-dusk`), which release only when he removes them. Live Forseti still requires Dusk's sign-off to release `risk:critical` on council-routed PRs until Forseti #18 hotfix 3 lands.
 
 In the tool repos (`Dusk-Studio/mimir`, `Dusk-Studio/forseti`, `Dusk-Studio/dsp`), one steward review decides with no council, a PR gets at most two review rounds, and after the second round only wrong behavior, leaked secrets, broken safety rules or crashes block; other findings are non-blocking notes. After the cap, the steward re-checks only the open blockers on each new head and raises no new findings. That review applies `special-hold` only in the four cases above.
 
