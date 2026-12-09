@@ -42,6 +42,30 @@ For each test, ask what breaks for a user when it goes red, and whether another 
 - Rename a valuable journey's steps when they name mechanics. Don't delete the journey.
 - Before cutting or trimming a test because another test covers its case, break the product code the way the cut test guards and show the cited test fails, because the cited test may only check a nearby mismatch. If it doesn't fail, keep the test.
 
+## Attach visual proof to a PR
+
+When a change needs captures, upload them to Mimir so Forseti reviews the same images
+that the PR links. Use PNG, JPEG or WebP, up to 5 MiB each and 8 images per round.
+
+1. Push and open the PR as a draft, because Mimir refuses proof until it has the PR's metadata.
+2. Capture at the pushed head with a clean tracked tree, because the CLI binds proof to a
+   commit and refuses tracked changes or a head no remote branch contains. Untracked captures are allowed.
+3. Upload the captures from that checkout:
+
+    ```sh
+    mimir proof add <files…> --pr <n> [--label <text>] [--paths '<glob>'…] [--note <text>]
+    ```
+
+    Labels default to file stems; `--label` requires one file. Quote repository-relative path
+    globs so the shell does not expand them. Omit `--paths` to cover every file.
+    Use `--note` for capture context such as device, viewport and font scale.
+
+4. Put the printed proof page URL under a Proof heading in the PR body, with one line per
+   image describing what it shows, then mark the PR ready so review has its evidence.
+5. Re-capture and upload at the new head when a later push touches the proof's paths,
+   because Forseti treats that proof as stale. If Forseti already reviewed that head,
+   add `re-review` after uploading, because a proof upload alone does not start a round.
+
 ## Exercise the owner
 
 - Run real logic through its exported interface and fake the external edge, because mocking the owner can let its rule fail without breaking the test. For transport-only proof, substitute the operation and exercise the framework boundary that owns parsing, auth wiring or error mapping.
