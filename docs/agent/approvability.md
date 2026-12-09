@@ -2,7 +2,7 @@
 
 Every PR merges on reviewer approval unless it carries `special-hold` or `needs-dusk`, or is waiting on a `risk:critical` council verdict. A `special-hold` runs automatically: the reviewer applies it, the evidence below releases it, and Dusk steps in only when he chooses to.
 
-The reviewer applies `special-hold` in four cases. Each case names the evidence that releases it. The evidence must be recorded on the PR and created after the PR's final head commit.
+The four pre-merge hold cases below name the evidence that releases them. A repo contract can also require the post-merge verification described under [post-merge release](#post-merge-release). The evidence must be recorded on the PR and created after the PR's final head commit.
 
 - **Destructive production migration.** A migration that will run against a production database when this PR merges deletes or rewrites stored rows, drops or renames a table, column, type or enum value, narrows a column type, or adds a constraint that validates existing rows. A destructive change that lands on a branch that doesn't deploy is held on the PR that takes it to production. Release: the PR records a backup of the target production database, with its time and location as the host lists it, and attaches the output of the migration running clean against a restore of that backup. The rollout then follows the repo's deployment doc.
 - **Rewriting or deleting stored data** outside a migration. Release: the same backup and restore run.
@@ -39,13 +39,31 @@ Write the flag as `greenfield: true` on its own unindented line, with only trail
 greenfield: true
 ```
 
+## Post-merge release
+
+Forseti reads `post-merge-release:` from `.agents/review/approvability.md` at the PR's base commit. A PR cannot authorize itself. Add one exact unindented line outside code fences to allow selected hold kinds to become post-merge follow-ups:
+
+```markdown
+post-merge-release: production-smoke, deploy-verification, published-client-rollout
+```
+
+List only the kinds the repo permits, separated by a comma and one space. An absent, malformed or repeated declaration authorizes no conversion. Only `production-smoke`, `deploy-verification` and `published-client-rollout` are eligible.
+
+A steward or council proposal must also set `releaseAfterMerge: true`, name a checkable `releaseCondition` that can only be met after merge, and list the required artifacts in `releaseEvidence`. For example, a production smoke can require deploying the merge commit and recording a deployment URL plus a smoke run that shows `/health` returning 200 with that SHA.
+
+Forseti creates one GitHub issue per PR and hold kind in the PR's repo as the reviewer App. The issue links the PR and names the release condition and evidence needed. A one-line PR comment links the issue. Once GitHub confirms the issue and comment, that hold stops failing `R` and the gate for the reviewed head. Stored drafts cannot revive it. A later head reuses the issue and updates its requirements before release. Other holds still apply.
+
+The reviewer verifies the named condition and releases the follow-up after checking its evidence. Forseti never closes the issue automatically. If GitHub cannot confirm an issue or comment write, the hold stays; an ambiguous create is looked up rather than posted again.
+
+Dusk's manual `special-hold`, `needs-dusk`, and `risk:critical` sign-off never convert. Neither do `destructive-prod-migration`, `data-rewrite`, `credential-invalidation` or `published-client`: their evidence can exist before merge. Naming any of these in the allowlist does not make it eligible.
+
 ## Council review and `risk:critical`
 
 Outside the tool repos, a council runs only on `risk:critical` or a `council` label on the PR, which implementers, orchestrators or Dusk may add. High-risk diffs (sensitive paths) without the `council` label get a single Sol review and no council.
 
 On council-routed PRs, a council verdict with no open blockers releases `risk:critical`. The reviewer escalates product calls with `needs-dusk`; see the [manual-hold rule](#approvability) above for holds Dusk applies himself (`special-hold` or `needs-dusk`), which release only when he removes them.
 
-In the tool repos (`Dusk-Studio/mimir`, `Dusk-Studio/forseti`, `Dusk-Studio/dsp`), one steward review decides with no council, a PR gets at most two review rounds, and after the second round only wrong behavior, leaked secrets, broken safety rules or crashes block; other findings are non-blocking notes. After the cap, the steward re-checks only the open blockers on each new head and raises no new findings. That review applies `special-hold` only in the four cases above.
+In the tool repos (`Dusk-Studio/mimir`, `Dusk-Studio/forseti`, `Dusk-Studio/dsp`), one steward review decides with no council, a PR gets at most two review rounds, and after the second round only wrong behavior, leaked secrets, broken safety rules or crashes block; other findings are non-blocking notes. After the cap, the steward re-checks only the open blockers on each new head and raises no new findings. That review applies the hold rules on this page.
 
 ## Hold evidence format
 
