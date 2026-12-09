@@ -17,6 +17,7 @@ Add it as a `workspace:*` development dependency.
 - `NODE_ENV=test`.
 - `TEST_DATABASE_URL`: the migrated template. It must be a loopback `postgres://` or `postgresql://` URL with no query or fragment, naming a database whose name has a `test` segment, such as `app_test`. Its role owns the template, can create and drop databases, and can signal sessions on the template and its worker copies. Grant `pg_signal_backend` if test clients use other non-superuser roles. Postgres may hide query text and state for other roles unless the reset role has `pg_read_all_stats`.
 - `REDIS_URL`: optional. A plaintext `redis://` loopback URL with a database index above zero. Point it at a Redis instance used only for tests, because setup flushes every database it claims.
+- `TEST_DB_DISPOSABLE`: optional. Set exactly `1` only when the entire Postgres server is discarded after the run. Worker teardown skips clone drops; sessions and advisory locks still close. The reusable CI workflow sets it to `1` for its Postgres service container (`postgres: true`). Leave it unset for shared local Postgres so clones do not accumulate. No environment detection is used. If tests run through Turbo strict env mode, include `TEST_DB_DISPOSABLE` in the test task's `env` list so it reaches the harness.
 - `TEST_DB_LANE`: optional. Letters, digits and underscores. Give each concurrent run that shares a template a distinct lane.
 
 A target that breaks these rules fails with `TestTargetError` before any connection opens.
@@ -36,7 +37,9 @@ export default mergeConfig(dbPreset, {
 
 `dbPreset` runs `*.db.test.ts` files in forked workers with 30-second timeouts. Its global setup copies the template once per worker. Its setup file then points `TEST_DATABASE_URL` and `DATABASE_URL` at the worker's copy, and `REDIS_URL` at the worker's Redis database. Load product settings in a later setup file or in the tests. Effect tests can provide `workerLayer` and yield `TestWorker` for the worker's descriptors.
 
-Worker copies are named `<template>_<lane or default>_w<VITEST_POOL_ID>`, hashed when longer than 63 bytes. Teardown drops them. Setup or teardown failure enters Vitest's error state as "Global Setup Error" or "Global Teardown Error" and exits nonzero. After a killed run, drop its worker copies and run `ALTER DATABASE "<template>" ALLOW_CONNECTIONS true` before retrying.
+Worker copies are named `<template>_<lane or default>_w<VITEST_POOL_ID>`, hashed when longer than 63 bytes. Teardown drops them through one group finalizer, with at most four drops at once, each on its own session. Every acquired clone gets a drop attempt even if another drop fails. `TEST_DB_DISPOSABLE=1` skips these drops and adds a unique run suffix to the lane in clone names, so sequential suites can share a template without name collisions. Setup or teardown failure enters Vitest's error state as "Global Setup Error" or "Global Teardown Error" and exits nonzero. Concurrent lanes wait for the template advisory lock on a maintenance session before toggling connections and cloning. On lock acquisition, setup repairs a template left with connections disabled by a killed run, before running setup hooks. The lock releases when its session disconnects. After a killed local run, drop its worker copies before retrying the same lane.
+
+At teardown, test-db logs clone and drop counts and elapsed milliseconds per database, plus cleanup wall time or the explicit skip reason. The Vitest setup logs reset counts and elapsed milliseconds per test file at its teardown. Failed operations also count toward elapsed time. Timing logs contain no connection URLs or SQL.
 
 `unitPreset` runs `*.test.ts` and excludes DB and external tests. `externalPreset` runs `*.external.test.ts` with a 30-second timeout.
 

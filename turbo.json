@@ -61,6 +61,7 @@
                 "TZ",
                 "DSP_CI_TEST_RUNTIME",
                 "TEST_DB_LANE",
+                "TEST_DB_DISPOSABLE",
                 "DSP_CI_DB_TARGETS"
             ],
             "outputs": []

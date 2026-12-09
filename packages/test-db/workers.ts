@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
-import { Clock, Effect, Exit, Scope } from "effect";
+import { Clock, Config, Effect, Exit, Scope } from "effect";
 
 import { openPostgres, type TestPostgres } from "./postgres.ts";
 import {
@@ -10,6 +10,7 @@ import {
     withDatabase,
     type TestTargetInput,
 } from "./target.ts";
+import { lifecycleTimings } from "./timings.ts";
 
 export type WorkerDatabase = {
     name: string;
@@ -133,16 +134,75 @@ export const acquireWorkerDatabaseGroup = Effect.fnUntraced(function* <
     const { plans, templates } = group;
     const runScope = yield* Scope.Scope;
     const copies = yield* Scope.fork(runScope);
+    // Sessions and template releases outlive the one clone finalizer, so lane locks
+    // remain held until every drop has finished, including failed preparation.
+    const sessions = yield* Scope.fork(copies);
+    const clones: { name: string; url: string }[] = [];
+    const timings = lifecycleTimings();
+    const disposable =
+        (yield* Config.String("TEST_DB_DISPOSABLE").pipe(
+            Config.withDefault(""),
+        )) === "1";
+    yield* Scope.addFinalizer(
+        copies,
+        Effect.gen(function* () {
+            const start = performance.now();
+            if (disposable) {
+                console.info(
+                    `[test-db] Skipped ${clones.length} clone drops (TEST_DB_DISPOSABLE=1)`,
+                );
+            } else {
+                yield* Effect.forEach(
+                    clones,
+                    ({ name, url }) =>
+                        Effect.scoped(
+                            Effect.gen(function* () {
+                                const db = yield* openPostgres(
+                                    withDatabase(url, "postgres"),
+                                );
+                                yield* timings.measure(
+                                    "drop",
+                                    name,
+                                    db.query(
+                                        `DROP DATABASE IF EXISTS ${quoteIdentifier(name)} WITH (FORCE)`,
+                                    ),
+                                );
+                            }),
+                        ).pipe(Effect.exit),
+                    { concurrency: 4 },
+                ).pipe(
+                    Effect.flatMap((exits) =>
+                        Effect.forEach(exits, (exit) => exit),
+                    ),
+                );
+            }
+            console.info(
+                `[test-db] Clone cleanup: ${clones.length} clones, ${(performance.now() - start).toFixed(1)}ms wall`,
+            );
+        }).pipe(Effect.ensuring(Effect.sync(() => timings.log())), Effect.orDie),
+    );
     let preparing = true;
     const prepare = Effect.gen(function* () {
         for (const key of [...templates.keys()].sort()) {
             const { url, database } = templates.get(key)!;
             const lock = yield* openPostgres(withDatabase(url, "postgres"));
             yield* lockTemplate(lock, database);
+            // A live copier holds this lock. Once acquired, false is abandoned
+            // state; repair it before setup hooks try to connect to the template.
+            const { rows } = yield* lock.query<{ datallowconn: boolean }>(
+                "SELECT datallowconn FROM pg_database WHERE datname = $1",
+                [database],
+            );
+            if (rows[0]?.datallowconn === false)
+                yield* lock.query(
+                    `ALTER DATABASE ${quoteIdentifier(database)} ALLOW_CONNECTIONS true`,
+                );
         }
         return yield* Effect.forEach(plans, (plan) =>
             // Hook resources close before copying. Scope here owns the DBs and lanes.
-            createCopies(plan, () => preparing).pipe(Scope.provide(copies)),
+            createCopies(plan, () => preparing, clones, timings, disposable).pipe(
+                Scope.provide(sessions),
+            ),
         );
     }).pipe(
         // On failed setup, drop new templates while we still own their build locks.
@@ -179,6 +239,9 @@ export const createWorkerDatabases = Effect.fnUntraced(function* <
 const createCopies = Effect.fnUntraced(function* <E = never, R = never>(
     plan: Effect.Success<ReturnType<typeof planCopies<E, R>>>,
     preparing: () => boolean,
+    clones: { name: string; url: string }[],
+    timings: ReturnType<typeof lifecycleTimings>,
+    disposable: boolean,
 ) {
     const { database, url, lane, setup, count } = plan;
     const db = yield* openPostgres(withDatabase(url, "postgres"));
@@ -209,11 +272,14 @@ const createCopies = Effect.fnUntraced(function* <E = never, R = never>(
         }
         yield* Effect.scoped(setup({ name: database, url }));
     }
+    // Disposable servers can host several sequential suites before being discarded.
+    const copyLane = disposable
+        ? `${lane}_${randomUUID().replaceAll("-", "")}`
+        : lane;
     const names = Array.from({ length: count }, (_, i) =>
-        workerDatabaseName(database, lane, i + 1),
+        workerDatabaseName(database, copyLane, i + 1),
     );
-    const copiesScope = yield* Scope.Scope;
-    yield* Effect.scoped(copyTemplate(db, database, names, copiesScope));
+    yield* Effect.scoped(copyTemplate(db, database, names, clones, url, timings));
     return {
         lane,
         databases: names.map((name) => ({
@@ -228,15 +294,12 @@ const copyTemplate = Effect.fnUntraced(function* (
     db: TestPostgres,
     database: string,
     names: readonly string[],
-    copiesScope: Scope.Scope,
+    clones: { name: string; url: string }[],
+    url: string,
+    timings: ReturnType<typeof lifecycleTimings>,
 ) {
     const template = quoteIdentifier(database);
     const access = yield* readTemplateAccess(db, database);
-    if (!access.allowsConnections)
-        return yield* new TestTargetError({
-            message:
-                "The migrated test template must exist and allow connections",
-        });
     yield* Effect.acquireRelease(
         db.query(`ALTER DATABASE ${template} ALLOW_CONNECTIONS false`),
         () =>
@@ -246,14 +309,13 @@ const copyTemplate = Effect.fnUntraced(function* (
     );
     yield* disconnectSessions(db, database);
     for (const name of names) {
-        const copy = quoteIdentifier(name);
-        yield* Effect.acquireRelease(
-            createWorkerCopy(db, database, name, access),
-            () =>
-                db
-                    .query(`DROP DATABASE IF EXISTS ${copy} WITH (FORCE)`)
-                    .pipe(Effect.orDie),
-        ).pipe(Scope.provide(copiesScope));
+        // Record each successful acquisition before interruption can skip cleanup.
+        yield* timings
+            .measure("clone", name, createWorkerCopy(db, database, name, access))
+            .pipe(
+                Effect.tap(() => Effect.sync(() => clones.push({ name, url }))),
+                Effect.uninterruptible,
+            );
     }
 });
 
