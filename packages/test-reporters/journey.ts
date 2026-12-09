@@ -76,6 +76,7 @@ type JourneyState = {
     options: BrowserContextOptions;
     actionTimeout: number;
     navigationTimeout: number;
+    contextCreated: (context: BrowserContext) => void;
     contexts: BrowserContext[];
     pages: WeakMap<Page, string>;
     registered: WeakSet<Page>;
@@ -389,6 +390,7 @@ async function openActor(journey: JourneyState, name: string) {
             : {}),
     });
     journey.contexts.push(context);
+    journey.contextCreated(context);
     context.setDefaultTimeout(journey.actionTimeout);
     context.setDefaultNavigationTimeout(journey.navigationTimeout);
     context.on("page", (page) =>
@@ -513,7 +515,15 @@ async function finishJourney(journey: JourneyState) {
         throw new AggregateError(errors, "Could not finish journey capture");
 }
 
-export const test = base.extend<{ journey: JourneyExecutor }>({
+export const test = base.extend<{
+    journey: JourneyExecutor;
+    journeyContextCreated: (context: BrowserContext) => void;
+}>({
+    // Playwright requires fixture dependencies to use object destructuring.
+    // eslint-disable-next-line no-empty-pattern
+    journeyContextCreated: async ({}, use) => {
+        await use(() => {});
+    },
     launchOptions: [
         async ({ launchOptions }, use) => {
             await use(
@@ -529,6 +539,7 @@ export const test = base.extend<{ journey: JourneyExecutor }>({
     journey: async (
         {
             browser,
+            journeyContextCreated,
             actionTimeout,
             navigationTimeout,
             trace,
@@ -577,6 +588,7 @@ export const test = base.extend<{ journey: JourneyExecutor }>({
             actionTimeout,
             navigationTimeout,
             runnerTrace,
+            contextCreated: journeyContextCreated,
             actors: new Map(),
             contexts: [],
             pages: new WeakMap(),
