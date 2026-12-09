@@ -12,6 +12,7 @@ import {
     TestTargetError,
     type TestTargetInput,
 } from "./target.ts";
+import { lifecycleTimings } from "./timings.ts";
 import { isWorkerDatabase } from "./workers.ts";
 
 export type ResetTestDbOptions<E = unknown, R = never> = {
@@ -23,12 +24,14 @@ export type ResetTestDbOptions<E = unknown, R = never> = {
     lockTimeoutMs?: number;
 };
 
+export const resetTimings = lifecycleTimings();
+
 class ResetLockError extends Data.TaggedError("ResetLockError") {}
 
 export function resetTestDb<E = never, R = never>(
     options: ResetTestDbOptions<E, R> = {},
 ) {
-    return Effect.scoped(
+    const reset = Effect.scoped(
         Effect.gen(function* () {
             const target = yield* assertTestTarget(
                 options.target ?? (yield* targetFromEnv),
@@ -102,6 +105,7 @@ export function resetTestDb<E = never, R = never>(
             }
         }),
     );
+    return resetTimings.measure("reset", "worker", reset);
 }
 
 function validateIdentifiers(names: readonly string[]) {
