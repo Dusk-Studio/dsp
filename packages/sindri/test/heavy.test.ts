@@ -73,6 +73,7 @@ function run(
             CI: "false",
             DSP_HEAVY_ACTIVE: "",
             DSP_HEAVY_SLOTS: "2",
+            DSP_HEAVY_REPO_SLOTS: "3",
             XDG_CACHE_HOME: root,
             ...env,
         },
@@ -97,9 +98,9 @@ function holder(root: string, name: string, env: Record<string, string> = {}) {
     );
 }
 
-// A real wait is the behavior: queued commands must stay stopped while both locks are held.
-async function waiting(job: ReturnType<typeof run>) {
-    await expect.poll(job.stderr).toContain("waiting for a slot");
+// A real wait is the behavior: queued commands must stay stopped while the pool is full.
+async function waiting(job: ReturnType<typeof run>, pool = "global pool") {
+    await expect.poll(job.stderr).toContain(`waiting for ${pool}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(job.stdout()).toBe("");
 }
@@ -119,7 +120,7 @@ test("waits for either of two slots and names the live holders", async () => {
     second.child.stdin.end();
     await expect.poll(third.stdout).toMatch(/\d+/);
     expect(first.child.exitCode).toBeNull();
-    expect(third.stderr().match(/waiting for a slot/g)).toHaveLength(1);
+    expect(third.stderr().match(/waiting for global pool/g)).toHaveLength(1);
 });
 
 test("SIGKILL frees the descriptor lock", async () => {
@@ -145,7 +146,7 @@ test.each(["exit", "SIGKILL"])(
                 "holder",
                 end,
             ],
-            { DSP_HEAVY_SLOTS: "1" },
+            { DSP_HEAVY_SLOTS: "1", DSP_HEAVY_REPO_SLOTS: "1" },
         );
         await expect.poll(parent.stdout).toMatch(/\d+ \d+/);
         const [background, command] = parent
@@ -162,7 +163,10 @@ test.each(["exit", "SIGKILL"])(
                 : { code: 0, signal: null },
         );
         expect(() => process.kill(background, 0)).not.toThrow();
-        const next = holder(root, "after-background", { DSP_HEAVY_SLOTS: "1" });
+        const next = holder(root, "after-background", {
+            DSP_HEAVY_SLOTS: "1",
+            DSP_HEAVY_REPO_SLOTS: "1",
+        });
         await expect.poll(next.stdout).toMatch(/\d+/);
         expect(() => process.kill(background, 0)).not.toThrow();
     },
@@ -237,12 +241,24 @@ test.each([
 test("defaults to three local slots and honors an explicit CI limit", async () => {
     const root = cache();
     const holders = Array.from({ length: 3 }, (_, i) =>
-        holder(root, `holder-${i}`, { DSP_HEAVY_SLOTS: "" }),
+        holder(root, `holder-${i}`, {
+            DSP_HEAVY_SLOTS: "",
+            DSP_HEAVY_REPO_SLOTS: "3",
+        }),
     );
     for (const job of holders) await expect.poll(job.stdout).toMatch(/\d+/);
-    const fourth = holder(root, "fourth", { DSP_HEAVY_SLOTS: "" });
+    const fourth = holder(root, "fourth", {
+        DSP_HEAVY_SLOTS: "",
+        DSP_HEAVY_REPO_SLOTS: "4",
+    });
     await waiting(fourth);
-    const ci = holder(root, "ci", { CI: "true", DSP_HEAVY_SLOTS: "1" });
+    fourth.child.kill("SIGTERM");
+    await closed(fourth.child);
+    const ci = holder(root, "ci", {
+        CI: "true",
+        DSP_HEAVY_SLOTS: "1",
+        DSP_HEAVY_REPO_SLOTS: "4",
+    });
     await waiting(ci);
 });
 
@@ -263,10 +279,11 @@ test("nested sindri quality inherits the slot and standalone quality queues", as
     // Outside Git, quality exits with its config error after slot acquisition, without running heavy tools.
     const nested = run(root, [bun, sindri, "quality", "--json"], {
         DSP_HEAVY_SLOTS: "1",
+        DSP_HEAVY_REPO_SLOTS: "1",
         GIT_CEILING_DIRECTORIES: "/",
     });
     expect((await closed(nested.child)).code).toBe(2);
-    expect(nested.stderr()).not.toContain("waiting for a slot");
+    expect(nested.stderr()).not.toContain("waiting for global pool");
     expect(nested.stdout()).toContain("CONFIG_ERROR");
     const held = holder(root, "standalone-holder", { DSP_HEAVY_SLOTS: "1" });
     await expect.poll(held.stdout).toMatch(/\d+/);
@@ -320,3 +337,105 @@ test("quality holds its slot throughout configured commands", async () => {
     ).toEqual({ code: 0, signal: null });
     await expect.poll(next.stdout).toMatch(/\d+/);
 });
+
+function git(root: string, args: string[]) {
+    const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+}
+
+test.each([true, false])(
+    "the default repo cap leaves a global slot for another repo (git=%s)",
+    async (inGit) => {
+        const sharedCache = cache();
+        const repoA = cache();
+        const repoB = cache();
+        if (inGit) {
+            git(repoA, ["init", "--quiet"]);
+            git(repoB, ["init", "--quiet"]);
+        }
+        const env = {
+            XDG_CACHE_HOME: sharedCache,
+            DSP_HEAVY_SLOTS: "3",
+            DSP_HEAVY_REPO_SLOTS: "",
+        };
+        const first = holder(repoA, "first-A", env);
+        const second = holder(repoA, "second-A", env);
+        await expect.poll(first.stdout).toMatch(/\d+/);
+        await expect.poll(second.stdout).toMatch(/\d+/);
+        const third = holder(repoA, "third-A", env);
+        await waiting(third, "repo cap");
+        expect(third.stderr()).toContain(`PID ${first.child.pid}`);
+        expect(third.stderr()).toContain(`PID ${second.child.pid}`);
+        const other = holder(repoB, "first-B", env);
+        await expect.poll(other.stdout).toMatch(/\d+/);
+        expect(third.stdout()).toBe("");
+        second.child.stdin.end();
+        await expect.poll(third.stdout).toMatch(/\d+/);
+    },
+);
+
+test("worktrees share a repo cap and SIGKILL frees both locks", async () => {
+    const root = cache();
+    const linked = join(cache(), "linked");
+    git(root, ["init", "--quiet"]);
+    git(root, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    git(root, ["worktree", "add", "--quiet", "--detach", linked]);
+    const env = {
+        XDG_CACHE_HOME: cache(),
+        DSP_HEAVY_SLOTS: "1",
+        DSP_HEAVY_REPO_SLOTS: "1",
+    };
+    const first = holder(root, "main-worktree", env);
+    await expect.poll(first.stdout).toMatch(/\d+/);
+    const next = holder(linked, "linked-worktree", env);
+    await waiting(next, "repo cap");
+    expect(next.stderr()).toContain("main-worktree");
+    first.child.kill("SIGKILL");
+    await expect.poll(next.stdout).toMatch(/\d+/);
+});
+
+test.each(["0", "-1", "1.5", "wat", "2x", "9007199254740992"])(
+    "rejects invalid DSP_HEAVY_REPO_SLOTS=%s",
+    async (value) => {
+        const job = run(cache(), ["node", "-e", 'console.log("ran")'], {
+            DSP_HEAVY_REPO_SLOTS: value,
+        });
+        expect((await closed(job.child)).code).toBe(2);
+        expect(job.stdout()).toBe("");
+        expect(job.stderr()).toContain("DSP_HEAVY_REPO_SLOTS");
+    },
+);
+
+test.each<NodeJS.Signals>(["SIGTERM", "SIGKILL"])(
+    "a global waiter releases its repo lock on %s",
+    async (signal) => {
+        const repoA = cache();
+        const repoB = cache();
+        const env = {
+            XDG_CACHE_HOME: cache(),
+            DSP_HEAVY_SLOTS: "1",
+            DSP_HEAVY_REPO_SLOTS: "1",
+        };
+        const first = holder(repoA, "global-holder", env);
+        await expect.poll(first.stdout).toMatch(/\d+/);
+        const canceled = holder(repoB, "global-waiter", env);
+        await waiting(canceled);
+        canceled.child.kill(signal);
+        expect(await closed(canceled.child)).toEqual({ code: null, signal });
+        const next = holder(repoB, "replacement", env);
+        await waiting(next);
+        expect(next.stderr()).not.toContain("waiting for repo cap");
+        first.child.stdin.end();
+        await expect.poll(next.stdout).toMatch(/\d+/);
+    },
+);

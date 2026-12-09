@@ -21,8 +21,9 @@ For a pre-commit hook, put `pnpm exec sindri quality --staged` in an executable 
 Wrap local test, typecheck and build runs with `pnpm exec dsp-heavy <cmd> [args…]`,
 for example `pnpm exec dsp-heavy pnpm test:unit`. `@dusk/sindri` ships the bin.
 Leaf scripts can be wrapped too; Sindri's Knip check resolves the wrapped binary.
-Turbo callers must include `DSP_HEAVY_ACTIVE`, `DSP_HEAVY_SLOTS` and `XDG_CACHE_HOME`
-in `turbo.json`'s `globalPassThroughEnv`; strict env mode otherwise strips the
+Turbo callers must include `DSP_HEAVY_ACTIVE`, `DSP_HEAVY_SLOTS`,
+`DSP_HEAVY_REPO_SLOTS` and `XDG_CACHE_HOME` in `turbo.json`'s
+`globalPassThroughEnv`; strict env mode otherwise strips the
 inherited slot and cache settings, so wrapped leaves can deadlock behind their parent.
 After a submodule re-pin adds this bin, run `pnpm install --force` from the product
 root to refresh workspace bin links.
@@ -31,14 +32,21 @@ root to refresh workspace bin links.
 Full suites belong in CI.
 
 Jobs share three slots per host user under `${XDG_CACHE_HOME:-~/.cache}/dsp-heavy/slot-<i>`.
-Keep the same cache directory and `DSP_HEAVY_SLOTS` across worktrees. Set
-`DSP_HEAVY_SLOTS` to a positive integer to change the cap, or `0` for unlimited.
+Keep the same cache directory, `DSP_HEAVY_SLOTS` and `DSP_HEAVY_REPO_SLOTS`
+across callers. Set `DSP_HEAVY_SLOTS` to a positive integer to change the host cap,
+or `0` for unlimited. Each repo also has a cap: `DSP_HEAVY_REPO_SLOTS`, a positive
+integer that defaults to `max(1, total slots - 1)`. With three host slots, one repo
+can hold two, so another repo can use the third. Repo identity is the absolute Git
+common directory; linked worktrees share a cap. Outside Git, identity is the cwd.
+Repo locks live under `dsp-heavy/repos/<sha256-of-repo-id>/slot-<i>`. Jobs acquire a
+repo slot before a host slot and hold both for the command lifetime.
 With `CI=true`, unset or empty means unlimited; an explicit positive count still
-limits CI. Slots use Linux `flock` and Bash >=5.1. A waiting job reports holders
+limits CI. Unlimited runs bypass both caps. Slots use Linux `flock` and Bash >=5.1.
+A waiting job names the repo cap or global pool and reports that pool's holders
 once, then blocks without polling. Slot files hold best-effort PID and command
-info, not ownership. The wrapper alone holds the lock descriptor, forwards signals,
+info, not ownership. The wrapper alone holds the lock descriptors, forwards signals,
 waits for the command and returns its exit status. The command and its descendants
-never inherit the lock. The slot frees when the command exits or the wrapper dies.
+never inherit the locks. Both slots free when the command exits or the wrapper dies.
 
 ## Config
 
