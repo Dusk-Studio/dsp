@@ -181,7 +181,9 @@ await db
 
 In correlated `sql` predicates, including subqueries and `EXISTS`, qualify outer columns explicitly with the outer table or alias and `sql.identifier`; never interpolate a bare column helper. Drizzle 0.45.2 strips table qualifiers from column helpers in single-table SELECT projections, so an inner column can shadow an outer reference and turn a tenant check into a tautology. Use the alias present in the query when the outer table is aliased.
 
-Render each access predicate in its consuming query with `.toSQL()` in a test and assert that every column reference in the predicate is table-qualified. Cover single-table SELECT projections as well as filters wherever the predicate is used, because the rendering context changes qualification.
+In `db.query.<table>.findMany` and `findFirst`, reference only the main table's column helpers in `where`, because Drizzle 0.45.2 rewrites every column helper there to the main table's alias, including columns from other tables. Express cross-table conditions as an explicitly qualified `sql` subquery with `sql.identifier`, or use the query builder with an explicit join.
+
+Render each access predicate in its consuming query with `.toSQL()` in a test and assert that every column reference in the predicate is table-qualified. Cover single-table SELECT projections and every filter context where the predicate is used, including `db.query`, because the rendering context changes qualification. Check that each qualifier names the intended table or alias, because a qualified reference can still bind to the wrong table.
 
 ```ts
 // ✗ in a single-table SELECT projection, the outer reference becomes "practice_id"
@@ -195,6 +197,24 @@ const allowed = sql`exists (
     where g.practice_id = ${sql.identifier("matters")}.${sql.identifier("practice_id")}
 )`;
 const query = db.select({ allowed }).from(matters);
+```
+
+```ts
+// ✗ db.query rewrites grants.practiceId to "matters"."practice_id"
+db.query.matters.findMany({
+    where: sql`exists (
+        select 1 from grants where ${grants.practiceId} = ${matters.practiceId}
+    )`,
+});
+
+// ✓ both references keep their intended qualifiers
+const query = db.query.matters.findMany({
+    where: sql`exists (
+        select 1 from grants as g
+        where ${sql.identifier("g")}.${sql.identifier("practice_id")}
+            = ${sql.identifier("matters")}.${sql.identifier("practice_id")}
+    )`,
+});
 ```
 
 ### Read the plan before calling a query fast
