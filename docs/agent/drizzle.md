@@ -177,6 +177,26 @@ await db
     .where(and(eq(invoices.tenantId, tenantId), eq(invoices.id, id)));
 ```
 
+### Qualify outer columns in correlated access predicates
+
+In correlated `sql` predicates, including subqueries and `EXISTS`, qualify outer columns explicitly with the outer table or alias and `sql.identifier`; never interpolate a bare column helper. Drizzle 0.45.2 strips table qualifiers from column helpers in single-table SELECT projections, so an inner column can shadow an outer reference and turn a tenant check into a tautology. Use the alias present in the query when the outer table is aliased.
+
+Render each access predicate in its consuming query with `.toSQL()` in a test and assert that every column reference in the predicate is table-qualified. Cover single-table SELECT projections as well as filters wherever the predicate is used, because the rendering context changes qualification.
+
+```ts
+// ✗ in a single-table SELECT projection, the outer reference becomes "practice_id"
+const wrong = sql`exists (
+    select 1 from grants as g where g.practice_id = ${matters.practiceId}
+)`;
+
+// ✓ the outer reference stays "matters"."practice_id"
+const allowed = sql`exists (
+    select 1 from grants as g
+    where g.practice_id = ${sql.identifier("matters")}.${sql.identifier("practice_id")}
+)`;
+const query = db.select({ allowed }).from(matters);
+```
+
 ### Read the plan before calling a query fast
 
 Run `EXPLAIN (ANALYZE, BUFFERS)` on a database seeded with realistic row counts before calling a query fast, because a query that is quick on a few dev rows can still scan or sort the whole table. Check that the plan uses the intended index and has no sequential scan or full sort on a large table.
