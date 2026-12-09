@@ -104,6 +104,7 @@ test("a seller and a buyer agree on a viewing date", ({ journey }) =>
 ```
 
 - `actor(name)` opens a browser context and page with the project's `use` options. The same name returns the same actor within an attempt.
+- The `journeyContextCreated` fixture defaults to a no-op; override it with a `(context: BrowserContext) => void` callback to observe each actor context before its first page opens.
 - `actor.newPage(name)` opens another page in the same context as a new actor. `actor.adoptPage(name, page)` registers a page the app opened, such as a popup.
 - `actor.step(title, body)` runs `body` as a Playwright step owned by that actor. `step(title, body)` uses the enclosing step's actor, or the only actor.
 - Actor actions such as `goto`, `click`, `fill` and `screenshot` return Effects and refuse a locator from another actor's page.

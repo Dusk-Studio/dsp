@@ -363,6 +363,44 @@ it("reports Playwright projects, a failed journey, and a passing retry", async (
     });
 }, 50_000);
 
+it("notifies the fixture before an actor context opens its first page", async () => {
+    const root = await fixture("browser", {
+        "playwright.config.mjs": pwConfig,
+        "cases/context.spec.ts": `
+            ${journeyImport}
+            const observed = [];
+            const observedPages = [];
+            const observedTest = test.extend({
+                journeyContextCreated: async ({}, use) => {
+                    await use((context) => {
+                        expect(context.pages()).toHaveLength(0);
+                        observed.push(context);
+                        context.on("page", (page) => observedPages.push(page));
+                    });
+                },
+            });
+            observedTest("observes each new actor context", async ({ journey }) => {
+                await journey(Effect.gen(function* () {
+                    const sender = yield* actor("Sender");
+                    expect(observed).toEqual([sender.page.context()]);
+                    expect(observedPages).toEqual([sender.page]);
+                    expect(yield* actor("Sender")).toBe(sender);
+                    const receiver = yield* actor("Receiver");
+                    expect(observed).toEqual([sender.page.context(), receiver.page.context()]);
+                    expect(observedPages).toEqual([sender.page, receiver.page]);
+                }));
+            });
+        `,
+    });
+    const result = await launch(root, playwrightCli, [
+        "test",
+        "--project",
+        "browser",
+    ]).exited;
+    expect(result.code, result.output).toBe(0);
+    expect((await read(root)).report.totals).toMatchObject({ passed: 1 });
+}, 50_000);
+
 it("records a timed clip for each actor with DUSK_RECORD=1", async () => {
     const root = await fixture("browser", {
         "playwright.config.mjs": pwConfig,
