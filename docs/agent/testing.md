@@ -47,20 +47,20 @@ For each test, ask what breaks for a user when it goes red, and whether another 
 When a change needs captures, upload them to Mimir so Forseti reviews the same images
 that the PR links. Use PNG, JPEG or WebP, up to 5 MiB each and 8 images per round.
 
-1. Push and open the PR as a draft, because Mimir refuses proof until it has the PR's metadata.
-2. Capture at the pushed head with a clean tracked tree, because the CLI binds proof to a
+1. Push and open the PR as a draft, because Mimir refuses artifacts until it has the PR's metadata.
+2. Capture at the pushed head with a clean tracked tree, because the CLI binds artifacts to a
    commit and refuses tracked changes or a head no remote branch contains. Untracked captures are allowed.
 3. Upload the captures from that checkout:
 
     ```sh
-    mimir proof add <files…> --pr <n> [--label <text>] [--paths '<glob>'…] [--note <text>]
+    mimir artifacts add <files…> --pr <n> [--label <text>] [--paths '<glob>'…] [--note <text>]
     ```
 
     Labels default to file stems; `--label` requires one file. Quote repository-relative path
     globs so the shell does not expand them. Omit `--paths` to cover every file.
     Use `--note` for capture context such as device, viewport and font scale.
 
-4. Put the printed proof page URL under a Proof heading in the PR body, with one line per
+4. Put the printed artifacts page URL under a Proof heading in the PR body, with one line per
    image describing what it shows, then mark the PR ready so review has its evidence.
 5. Re-capture and upload at the new head when a later push touches the proof's paths,
    because Forseti treats that proof as stale. If Forseti already reviewed that head,
