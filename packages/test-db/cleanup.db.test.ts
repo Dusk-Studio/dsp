@@ -9,7 +9,7 @@ import { readTestWorker } from "./worker.ts";
 import { createWorkerDatabases, lockTemplate } from "./workers.ts";
 
 it.each([undefined, "1"])(
-    "cleans up shared servers and permits sequential disposable suites (%s)",
+    "keeps concurrent clone names short and cleans up sequential suites (%s)",
     (disposable) =>
         Effect.runPromise(
             Effect.scoped(
@@ -18,7 +18,7 @@ it.each([undefined, "1"])(
                     const admin = yield* openPostgres(
                         withDatabase(database.url, "postgres"),
                     );
-                    const name = `dusk_shared_test_cleanup_${randomUUID().slice(0, 8)}`;
+                    const name = `dusk_shared_test_cleanup_${randomUUID().replaceAll("-", "")}_longe`;
                     yield* Effect.acquireRelease(
                         admin.query(
                             `CREATE DATABASE ${quoteIdentifier(name)} TEMPLATE template0`,
@@ -46,13 +46,19 @@ it.each([undefined, "1"])(
                     );
                     for (let run = 0; run < 2; run++) {
                         const scope = yield* Scope.fork(yield* Scope.Scope);
-                        const group = yield* createWorkerDatabases({
-                            target: {
-                                nodeEnv: "test",
-                                url: withDatabase(database.url, name),
-                            },
-                            count: 2,
-                        }).pipe(
+                        const groups = yield* Effect.forEach(
+                            ["a", "b"],
+                            (lane) =>
+                                createWorkerDatabases({
+                                    target: {
+                                        nodeEnv: "test",
+                                        url: withDatabase(database.url, name),
+                                    },
+                                    lane: `${"lane_".repeat(26)}${lane}`,
+                                    count: 2,
+                                }),
+                            { concurrency: 2 },
+                        ).pipe(
                             Scope.provide(scope),
                             Effect.provide(
                                 ConfigProvider.layer(
@@ -64,9 +70,21 @@ it.each([undefined, "1"])(
                                 ),
                             ),
                         );
-                        acquired.push(
-                            ...group.databases.map((copy) => copy.name),
+                        const names = groups.flatMap((group) =>
+                            group.databases.map((copy) => copy.name),
                         );
+                        acquired.push(...names);
+                        expect(new Set(names).size).toBe(4);
+                        for (const copy of names) {
+                            expect(Buffer.byteLength(copy)).toBeLessThanOrEqual(
+                                40,
+                            );
+                            expect(
+                                Buffer.byteLength(
+                                    `${copy}_fresh_0123456789abcdef`,
+                                ),
+                            ).toBeLessThanOrEqual(63);
+                        }
                         yield* Scope.close(scope, Exit.void);
                         const { rows } = yield* admin.query<{ datname: string }>(
                             "SELECT datname FROM pg_database WHERE datname = ANY($1::text[]) ORDER BY datname",
@@ -76,7 +94,7 @@ it.each([undefined, "1"])(
                             disposable === "1" ? [...acquired].sort() : [],
                         );
                         if (disposable === "1")
-                            expect(new Set(acquired).size).toBe(2 * (run + 1));
+                            expect(new Set(acquired).size).toBe(4 * (run + 1));
                     }
                 }),
             ),

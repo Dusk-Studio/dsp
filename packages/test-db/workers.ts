@@ -66,16 +66,16 @@ function quoteRole(role: string): string {
     return `"${role.replaceAll('"', '""')}"`;
 }
 
-function workerDatabaseName(
+export function workerDatabaseName(
     template: string,
     lane: string,
     worker: number,
 ): string {
     const name = `${template}_${lane}_w${worker}`;
-    if (Buffer.byteLength(name) <= 63) return name;
+    if (Buffer.byteLength(name) <= 40) return name;
     const hash = createHash("sha256").update(name).digest("hex").slice(0, 12);
     const suffix = `_test_${hash}_w${worker}`;
-    return `${name.slice(0, 63 - suffix.length)}${suffix}`;
+    return `${name.slice(0, 40 - suffix.length)}${suffix}`;
 }
 
 const planCopies = Effect.fnUntraced(function* <E = never, R = never>(
