@@ -94,6 +94,7 @@ jobs:
         permissions:
             actions: read
             contents: read
+            pull-requests: read
         runs-on: ${{ inputs.runner }}
         timeout-minutes: 5
         outputs:
@@ -146,25 +147,26 @@ jobs:
                   printf '%s\n' "$REPORT" > "proof/.reports/$id/report.json"
                   touch "proof/.reports/$id/cases.jsonl"
                   printf 'Tree `%s` passed in [PR CI](%s).\n' "$TREE" "$PROVING_RUN_URL" >> "$GITHUB_STEP_SUMMARY"
-            - name: Upload Mimir results
+            - name: Cache Mimir results
               id: upload-proof
               if: ${{ steps.write-proof.outcome == 'success' }}
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
-                  name: dsp-mimir-${{ github.run_attempt }}-${{ job.check_run_id }}
+                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
                   path: proof/
-                  retention-days: 1
-                  if-no-files-found: error
-                  include-hidden-files: true
-            - name: Expect Mimir results artifact
+            - name: Verify the proof report cache
+              id: verify-proof-cache
               if: ${{ steps.upload-proof.outcome == 'success' }}
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
+                  path: proof/
+                  lookup-only: true
+                  fail-on-cache-miss: true
+            - name: Expect Mimir results cache
+              if: ${{ steps.verify-proof-cache.outcome == 'success' }}
               id: confirm-upload
-              shell: bash
-              env:
-                  ARTIFACT_ID: ${{ steps.upload-proof.outputs.artifact-id }}
-              run: |
-                  [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
-                  echo 'reused=true' >> "$GITHUB_OUTPUT"
+              run: echo 'reused=true' >> "$GITHUB_OUTPUT"
 
     gate:
         needs: tree-proof
@@ -371,26 +373,32 @@ jobs:
                   exec pnpm "ci:$DSP_CI_TEST_STAGE"
             - run: pnpm ci:db
               if: ${{ !cancelled() && inputs.tool-mode && !endsWith(github.job, '-cache') && env.CI_STATIC_ONLY != '1' && steps.install-tool-dependencies.outcome == 'success' }}
-            - &upload-mimir-results
-              name: Upload Mimir results
-              id: upload-mimir
+            - &prepare-mimir-results
+              name: Select Mimir handoff files
+              id: mimir-handoff
               if: ${{ always() && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              shell: bash
+              run: |
+                  if [[ -f mimir.json || -f ci-reports/sindri.json ]] || [[ -d .reports && -n "$(find .reports -type f -print -quit)" ]]; then
+                      echo 'expected=true' >> "$GITHUB_OUTPUT"
+                  fi
+            - &upload-mimir-results
+              name: Cache Mimir results
+              id: upload-mimir
+              if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
               continue-on-error: true
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
-                  name: dsp-mimir-${{ github.run_attempt }}-${{ job.check_run_id }}
+                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
                   path: |
                       mimir.json
                       ci-reports/sindri.json
                       .reports/
-                  retention-days: 1
-                  if-no-files-found: ignore
-                  include-hidden-files: true
             - &expect-mimir-results
-              name: Expect Mimir results artifact
-              if: ${{ always() && (steps.upload-mimir.outcome == 'failure' || steps.upload-mimir.outputs.artifact-id != '') }}
+              name: Expect Mimir results cache
+              if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
               shell: bash
-              run: echo "Expected artifact dsp-mimir-${{ github.run_attempt }}-${{ job.check_run_id }}"
+              run: echo "Expected cache dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}"
             - &check-pnpm-store
               if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
               name: Check whether the caller populated the pnpm store
@@ -468,6 +476,7 @@ jobs:
         outputs:
             shards: ${{ steps.shards.outputs.shards }}
             build-attempt: ${{ steps.package.outputs.attempt }}
+            build-job: ${{ steps.package.outputs.job }}
         steps:
             - &plan-shards
               id: shards
@@ -495,6 +504,7 @@ jobs:
               env:
                   BUILD_COMMAND: ${{ inputs.browser-build-command }}
                   BUILD_PATHS: ${{ inputs.browser-build-paths }}
+                  PRODUCER_JOB_ID: ${{ job.check_run_id }}
               run: |
                   paths=()
                   while IFS= read -r path; do
@@ -580,7 +590,7 @@ jobs:
                   }
                   NODE
 
-                  root="$RUNNER_TEMP/dsp-browser-build-archive"
+                  root=".dsp-browser-build-archive"
                   mkdir "$root"
                   tar -cf "$root/build.tar" -- "${paths[@]}"
                   jq -n --arg commit "$commit" --arg run "$GITHUB_RUN_ID" \
@@ -588,14 +598,13 @@ jobs:
                       '{commit: $commit, run: $run, attempt: $attempt, paths: $ARGS.positional}' \
                       --args -- "${paths[@]}" > "$root/manifest.json"
                   echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-            - name: Upload browser build
+                  echo "job=$PRODUCER_JOB_ID" >> "$GITHUB_OUTPUT"
+            - name: Cache browser build
               if: ${{ inputs.browser-build-command != '' }}
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
-                  name: dsp-browser-build-${{ github.run_attempt }}
-                  path: ${{ runner.temp }}/dsp-browser-build-archive/
-                  retention-days: 1
-                  if-no-files-found: error
+                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-build-${{ job.check_run_id }}
+                  path: .dsp-browser-build-archive/
 
     # A matrix emitted before a failed build lets each shard report the build failure.
     browser-shard:
@@ -618,26 +627,27 @@ jobs:
             - name: Require the browser build to pass
               if: ${{ inputs.browser-build-command != '' && (needs.plan.result != 'success' || needs.plan.outputs.build-attempt == '') }}
               run: |
-                  echo '::error::The required browser build did not produce an artifact.'
+                  echo '::error::The required browser build did not produce a cache handoff.'
                   exit 1
             - *checkout
             - *record-test-checkout
             - *setup-pnpm
             - *setup-node
             - *setup-bun
-            - name: Download browser build
+            - name: Restore browser build
               if: ${{ inputs.browser-build-command != '' }}
-              uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
-                  name: dsp-browser-build-${{ needs.plan.outputs.build-attempt }}
-                  path: ${{ runner.temp }}/dsp-browser-build-archive
+                  key: dsp-handoff-${{ github.run_id }}-${{ needs.plan.outputs.build-attempt }}-browser-build-${{ needs.plan.outputs.build-job }}
+                  path: .dsp-browser-build-archive/
+                  fail-on-cache-miss: true
             - name: Verify and extract browser build
               if: ${{ inputs.browser-build-command != '' }}
               shell: bash
               env:
                   BUILD_ATTEMPT: ${{ needs.plan.outputs.build-attempt }}
               run: |
-                  archive="$RUNNER_TEMP/dsp-browser-build-archive"
+                  archive=".dsp-browser-build-archive"
                   commit=$(git rev-parse --verify HEAD)
                   if ! jq -e --arg commit "$commit" --arg run "$GITHUB_RUN_ID" --arg attempt "$BUILD_ATTEMPT" \
                       '.commit == $commit and .run == $run and .attempt == $attempt' \
@@ -697,19 +707,16 @@ jobs:
                   if [[ -d "$DSP_CI_REPORT_DIR" && "$TESTED_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
                       printf '%s\n' "$TESTED_COMMIT" > "$DSP_CI_REPORT_DIR/dsp-ci-$DSP_CI_TEST_KIND-tested-$SHARD_INDEX.txt"
                   fi
+            - *prepare-mimir-results
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
-            - name: Upload browser report
+            - name: Cache browser report
               if: ${{ always() }}
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
-                  name: browser-blob-${{ matrix.shard }}
+                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-blob-${{ matrix.shard }}-${{ job.check_run_id }}
                   path: ci-reports/browser-blob/
-                  retention-days: 1
-                  if-no-files-found: error
-                  overwrite: true
-                  include-hidden-files: true
 
     browser-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
@@ -728,6 +735,7 @@ jobs:
         needs: [tree-proof, plan, browser-shard, browser-shard-cache]
         if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft || (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) }}
         permissions:
+            actions: read
             contents: read
             pull-requests: read
         outputs:
@@ -750,15 +758,40 @@ jobs:
             - *setup-pnpm
             - *setup-node
             - *setup-bun
-            - name: Download browser reports
+            - &checkout-handoff-source
+              name: Check out trusted handoff code
               if: ${{ env.DSP_CI_REPORT_DIR != '' }}
-              uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
-                  pattern: ${{ inputs.browser-shards == 1 && 'browser-blob-1' || 'browser-blob-*' }}
-                  path: ${{ runner.temp }}/dsp-shard-archives
-                  skip-decompress: true
+                  repository: ${{ job.workflow_repository }}
+                  ref: ${{ job.workflow_sha }}
+                  path: dsp-handoffs
+                  persist-credentials: false
+            - &bootstrap-cache-action
+              name: Load the pinned cache action
+              if: ${{ env.DSP_CI_REPORT_DIR != '' }}
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  key: dsp-cache-action-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: .dsp-cache-action-bootstrap
+                  lookup-only: true
+            - &restore-shard-handoffs
+              name: Restore shard caches
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' }}
+              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+              env:
+                  DSP_CONSUMER_JOB_ID: ${{ job.check_run_id }}
+              with:
+                  script: |
+                      const {restoreShardHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/dsp-handoffs/scripts/ci-cache.mjs`);
+                      await restoreShardHandoffs({
+                          api: process.env.GITHUB_API_URL, token: core.getInput('github-token', {required: true}),
+                          repository: process.env.GITHUB_REPOSITORY, runId: context.runId,
+                          attempt: Number(process.env.GITHUB_RUN_ATTEMPT), consumerJobId: Number(process.env.DSP_CONSUMER_JOB_ID),
+                      }, {kind: process.env.DSP_CI_TEST_KIND, shards: JSON.parse(process.env.DSP_CI_SHARDS),
+                          reportDirectory: process.env.DSP_CI_REPORT_DIR, prefix: process.env.DSP_CI_ARTIFACT_PREFIX});
             - &extract-shard-reports
-              name: Require and extract every shard artifact
+              name: Require every shard cache
               if: ${{ env.DSP_CI_REPORT_DIR != '' }}
               shell: bash
               run: |
@@ -767,22 +800,13 @@ jobs:
                       echo '::error::No shard list was produced.'
                       exit 1
                   fi
-                  shopt -s nullglob dotglob
                   root="$RUNNER_TEMP/dsp-shard-archives"
                   failed=0
                   for shard in "${shards[@]}"; do
                       artifact="$DSP_CI_ARTIFACT_PREFIX-$shard"
                       archive_dir="$root/$artifact"
-                      if (( ${#shards[@]} == 1 )); then
-                          archive_dir="$root"
-                      fi
-                      archives=("$archive_dir"/*)
-                      # The downloader puts a sole match at the root, even for a matrix.
-                      if (( ${#archives[@]} == 0 )) && [[ -f "$root/$artifact.zip" ]]; then
-                          archives=("$root/$artifact.zip")
-                      fi
-                      if (( ${#archives[@]} != 1 )) || [[ ! -f "${archives[0]}" ]]; then
-                          message="Missing shard artifact: $artifact."
+                      if [[ ! -d "$archive_dir" || -z "$(find "$archive_dir" -type f -print -quit)" ]]; then
+                          message="Missing shard cache: $artifact."
                           echo "::error::$message"
                           printf '%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
                           failed=1
@@ -793,12 +817,14 @@ jobs:
                           destination="$DSP_CI_REPORT_DIR"
                       fi
                       mkdir -p "$destination"
-                      unzip -oq "${archives[0]}" -d "$destination"
+                      cp -a "$archive_dir/." "$destination/"
                       if [[ "$CI_TREE_PROOF_REQUESTED" == 1 ]]; then
                           evidence="$RUNNER_TEMP/dsp-tested-shards"
                           marker="dsp-ci-$DSP_CI_TEST_KIND-tested-$shard.txt"
                           mkdir -p "$evidence"
-                          unzip -p "${archives[0]}" "$marker" > "$evidence/$marker" 2>/dev/null || true
+                          if [[ -f "$archive_dir/$marker" ]]; then
+                              cp "$archive_dir/$marker" "$evidence/$marker"
+                          fi
                       fi
                   done
                   exit "$failed"
@@ -884,6 +910,7 @@ jobs:
               env:
                   DSP_CI_TEST_STAGE: unit
               run: *run-ci-stage
+            - *prepare-mimir-results
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -900,16 +927,12 @@ jobs:
                   fi
             - *record-shard-proof
             - &upload-shard-results
-              name: Upload shard results
+              name: Cache shard results
               if: ${{ always() }}
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
-                  name: ${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}
+                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}-${{ job.check_run_id }}
                   path: ${{ env.DSP_CI_REPORT_DIR }}/
-                  retention-days: 1
-                  if-no-files-found: error
-                  overwrite: true
-                  include-hidden-files: true
 
     unit-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
@@ -927,7 +950,9 @@ jobs:
         name: unit
         needs: [tree-proof, unit-plan, unit-shard, unit-shard-cache]
         if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && inputs.unit-shards != 1 }}
-        permissions: *read-contents
+        permissions: &read-handoffs
+            actions: read
+            contents: read
         outputs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
@@ -941,13 +966,12 @@ jobs:
         timeout-minutes: 5
         steps:
             - &download-shard-results
-              name: Download shard results
+              name: Prepare shard cache fan-in
               if: ${{ env.DSP_CI_REPORT_DIR != '' }}
-              uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-              with:
-                  pattern: ${{ env.DSP_CI_ARTIFACT_PREFIX }}-*
-                  path: ${{ runner.temp }}/dsp-shard-archives
-                  skip-decompress: true
+              run: echo 'Restore every planned producer cache.'
+            - *checkout-handoff-source
+            - *bootstrap-cache-action
+            - *restore-shard-handoffs
             - *extract-shard-reports
             - &summarize-shards
               name: Summarize shards
@@ -1043,6 +1067,7 @@ jobs:
               env:
                   DSP_CI_TEST_STAGE: db
               run: *run-ci-stage
+            - *prepare-mimir-results
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1063,6 +1088,7 @@ jobs:
         steps: *db-shard-steps
 
     db:
+        permissions: *read-handoffs
         name: db
         needs: [tree-proof, db-plan, db-shard, db-shard-cache, db-cache]
         if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) }}
@@ -1112,10 +1138,14 @@ jobs:
                   DSP_CI_TEST_STAGE: db
               run: *run-ci-stage
               if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+            - *prepare-mimir-results
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
             - *download-shard-results
+            - *checkout-handoff-source
+            - *bootstrap-cache-action
+            - *restore-shard-handoffs
             - *extract-shard-reports
             - *summarize-shards
             - *require-tested-shards
@@ -1147,6 +1177,7 @@ jobs:
               env:
                   DSP_CI_TEST_STAGE: db
               run: *run-ci-stage
+            - *prepare-mimir-results
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1227,26 +1258,11 @@ jobs:
                       '{tree: $tree, base: $base, config: $config, mergeSha: $merge, url: $url,
                         runId: $run, attempt: $attempt, jobId: $job}' > "$RUNNER_TEMP/ci-pass.json"
                   echo "tree=$tree" >> "$GITHUB_OUTPUT"
-            - name: Upload the PR tree marker
-              id: upload-marker
-              if: steps.marker.outputs.tree != ''
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-              with:
-                  name: ci-pass-${{ steps.marker.outputs.tree }}
-                  path: ${{ runner.temp }}/ci-pass.json
-                  retention-days: 7
-                  if-no-files-found: error
-                  overwrite: true
             - name: Record marker provenance
-              if: steps.upload-marker.outcome == 'success'
+              if: steps.marker.outputs.tree != ''
               shell: bash
-              env:
-                  ARTIFACT_ID: ${{ steps.upload-marker.outputs.artifact-id }}
-                  ARTIFACT_DIGEST: ${{ steps.upload-marker.outputs.artifact-digest }}
               run: |
-                  # Bind the marker fields to the artifact that this job uploaded.
-                  receipt=$(jq -c --argjson id "$ARTIFACT_ID" --arg digest "$ARTIFACT_DIGEST" \
-                      '. + {artifactId: $id, digest: $digest}' "$RUNNER_TEMP/ci-pass.json")
+                  receipt=$(jq -c . "$RUNNER_TEMP/ci-pass.json")
                   printf 'DSP_CI_TREE_PROOF %s\n' "$receipt"
 
     submit-mimir:

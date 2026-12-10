@@ -78,13 +78,3 @@ jobs:
             unit-shards: 1
             db-shards: 1
             mimir-url: ${{ vars.MIMIR_URL }}
-
-    cleanup:
-        needs: ci
-        if: ${{ !cancelled() }}
-        permissions:
-            actions: write
-        uses: ./.github/workflows/cleanup-ci.yml
-        with:
-            runner: ubuntu-24.04-arm
-            ci-result: ${{ needs.ci.result }}

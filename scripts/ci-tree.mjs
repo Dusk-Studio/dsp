@@ -27,7 +27,7 @@ export function treeProofConfig(rawInputs) {
     return createHash("sha256").update(JSON.stringify(retained)).digest("hex");
 }
 
-async function readProducerReceipt({ get, run, producerName }) {
+async function readProducerReceipt({ get, run, producerName, now }) {
     if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) return;
     let producer;
     for (let page = 1; ; page++) {
@@ -44,7 +44,6 @@ async function readProducerReceipt({ get, run, producerName }) {
     }
     const requiredSteps = [
         "Record the tested merge tree",
-        "Upload the PR tree marker",
         "Record marker provenance",
     ];
     if (
@@ -54,6 +53,7 @@ async function readProducerReceipt({ get, run, producerName }) {
         producer.run_attempt !== run.run_attempt ||
         producer.status !== "completed" ||
         producer.conclusion !== "success" ||
+        !(Date.parse(producer.completed_at) + 7 * 24 * 60 * 60 * 1000 > now) ||
         !Array.isArray(producer.steps) ||
         !requiredSteps.every((name) =>
             producer.steps.some(
@@ -94,6 +94,7 @@ async function readProducerReceipt({ get, run, producerName }) {
 }
 
 export async function findTreeProof({
+    pushSha,
     tree,
     base,
     config,
@@ -105,6 +106,7 @@ export async function findTreeProof({
     now,
 }) {
     if (
+        !treeHash.test(pushSha) ||
         !treeHash.test(tree) ||
         !treeHash.test(base) ||
         !sha256.test(config) ||
@@ -115,71 +117,71 @@ export async function findTreeProof({
     )
         return;
 
-    const name = `ci-pass-${tree}`;
-    const receipts = new Map();
     try {
         for (let page = 1; ; page++) {
-            const { artifacts } = await get(
-                `/actions/artifacts?name=${name}&per_page=100&page=${page}`,
+            const pulls = await get(
+                `/commits/${pushSha}/pulls?per_page=100&page=${page}`,
             );
-            if (!Array.isArray(artifacts) || artifacts.length > 100) return;
-
-            for (const artifact of artifacts) {
-                const source = artifact?.workflow_run;
+            if (!Array.isArray(pulls) || pulls.length > 100) return;
+            for (const pull of pulls) {
                 if (
-                    artifact?.name !== name ||
-                    !Number.isSafeInteger(artifact.id) ||
-                    artifact.id < 1 ||
-                    !/^sha256:[a-f0-9]{64}$/u.test(artifact.digest) ||
-                    artifact.expired !== false ||
-                    !(Date.parse(artifact.expires_at) > now) ||
-                    source?.repository_id !== repositoryId ||
-                    source.head_repository_id !== repositoryId ||
-                    !Number.isSafeInteger(source.id) ||
-                    source.id < 1
+                    pull?.state !== "closed" ||
+                    !pull.merged_at ||
+                    pull.merge_commit_sha !== pushSha ||
+                    pull.base?.repo?.id !== repositoryId ||
+                    pull.head?.repo?.id !== repositoryId ||
+                    !treeHash.test(pull.head.sha)
                 )
                     continue;
-
-                if (!receipts.has(source.id)) {
-                    const run = await get(`/actions/runs/${source.id}`);
-                    const eligible =
-                        run?.id === source.id &&
-                        run.repository?.id === repositoryId &&
-                        run.head_repository?.id === repositoryId &&
-                        run.path === workflowPath &&
-                        run.event === "pull_request" &&
-                        run.status === "completed" &&
-                        run.conclusion === "success" &&
-                        treeHash.test(run.head_sha) &&
-                        Array.isArray(run.referenced_workflows) &&
-                        run.referenced_workflows.some(
-                            (workflow) =>
-                                workflow?.path ===
-                                    `${reusableWorkflow}@${workflowSha}` &&
-                                workflow.sha === workflowSha,
-                        );
-                    receipts.set(
-                        source.id,
-                        eligible
-                            ? await readProducerReceipt({
-                                  get,
-                                  run,
-                                  producerName,
-                              })
-                            : undefined,
+                const workflow = encodeURIComponent(
+                    workflowPath.split("/").at(-1),
+                );
+                for (let runPage = 1; ; runPage++) {
+                    const { workflow_runs: runs } = await get(
+                        `/actions/workflows/${workflow}/runs?event=pull_request&status=success&head_sha=${pull.head.sha}&per_page=100&page=${runPage}`,
                     );
+                    if (!Array.isArray(runs) || runs.length > 100) return;
+                    for (const candidate of runs) {
+                        if (
+                            !Number.isSafeInteger(candidate?.id) ||
+                            candidate.id < 1
+                        )
+                            continue;
+                        const run = await get(`/actions/runs/${candidate.id}`);
+                        const eligible =
+                            run?.id === candidate.id &&
+                            run.repository?.id === repositoryId &&
+                            run.head_repository?.id === repositoryId &&
+                            run.path === workflowPath &&
+                            run.event === "pull_request" &&
+                            run.status === "completed" &&
+                            run.conclusion === "success" &&
+                            run.head_sha === pull.head.sha &&
+                            Array.isArray(run.referenced_workflows) &&
+                            run.referenced_workflows.some(
+                                (workflow) =>
+                                    workflow?.path ===
+                                        `${reusableWorkflow}@${workflowSha}` &&
+                                    workflow.sha === workflowSha,
+                            );
+                        if (!eligible) continue;
+                        const receipt = await readProducerReceipt({
+                            get,
+                            run,
+                            producerName,
+                            now,
+                        });
+                        if (
+                            receipt?.tree === tree &&
+                            receipt.base === base &&
+                            receipt.config === config
+                        )
+                            return run.id;
+                    }
+                    if (runs.length < 100) break;
                 }
-                const receipt = receipts.get(source.id);
-                if (
-                    receipt?.tree === tree &&
-                    receipt.base === base &&
-                    receipt.config === config &&
-                    receipt.artifactId === artifact.id &&
-                    `sha256:${receipt.digest}` === artifact.digest
-                )
-                    return source.id;
             }
-            if (artifacts.length < 100) return;
+            if (pulls.length < 100) return;
         }
     } catch {
         // An unavailable or unreadable proof means the push runs the full CI.
@@ -266,6 +268,7 @@ async function lookupPush() {
         return;
     const producerName = `${lookup.name.slice(0, -lookupSuffix.length)} / mark passed PR tree`;
     const runId = await findTreeProof({
+        pushSha: git("rev-parse", "HEAD").trim(),
         tree,
         base,
         config,

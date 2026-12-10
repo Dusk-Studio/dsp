@@ -86,18 +86,18 @@ with:
 
 Tool mode defaults to `false`. With it enabled, `ci / gate` checks out the caller, restores the pnpm store, installs locked dependencies, runs `pnpm ci:gate` with its unit tests, then runs `pnpm ci:db`. It runs the DB stage after a gate failure if installation succeeded. Set `postgres: false` for tools that need neither service. The workflow skips all plans, shards, aggregate jobs, and browser jobs before runner allocation. The three shard counts must each be 1. The pnpm store uses the standard Actions cache, which Blacksmith routes to its colocated cache. [Blacksmith cache docs](https://docs.blacksmith.sh/blacksmith-caching/dependencies-actions.md)
 
-Before merging, a tool-mode caller must see `ci / gate` and `ci / Mimir / submit Mimir results` pass on the PR head. The gate uploads its Mimir results even if a stage fails.
+Before merging, a tool-mode caller must see `ci / gate` and `ci / Mimir / submit Mimir results` pass on the PR head. The gate caches its Mimir results even if a stage fails.
 
 - `pnpm ci:gate` has a 20-minute limit. DSP runs Sindri quality and unit self-tests outside `@dusk/test-reporters`. When `CI_UNIT_SHARDED=1`, callers run their static checks here and skip the unit stage.
-- `pnpm ci:unit` receives `CI_UNIT_SHARD=<i>/<N>` and passes it to each package's Vitest run as `--shard=<i>/<N>`. A shard can contain no test files in a small package. Write reports or a result marker to `ci-reports/unit/`. The workflow adds the command outcome and uploads that directory as `unit-results-<i>`. `ci / unit` summarizes the command outcomes and requires every shard job to succeed and every artifact to arrive.
+- `pnpm ci:unit` receives `CI_UNIT_SHARD=<i>/<N>` and passes it to each package's Vitest run as `--shard=<i>/<N>`. A shard can contain no test files in a small package. Write reports or a result marker to `ci-reports/unit/`. The workflow adds the command outcome and caches that directory as `unit-results-<i>`. `ci / unit` summarizes the command outcomes and requires every shard job to succeed and every cache handoff to arrive.
 - `pnpm ci:db` runs in parallel with the gate, with a 30-minute limit. With `db-shards: 1`, `ci / db` runs the full suite. Above 1, pass `CI_DB_SHARD=<i>/<N>` to each DB package's Vitest run as `--shard=<i>/<N>`. Each shard prepares and migrates its template on its own disposable Postgres service and gets its own Redis when `postgres: true`.
-- DB shard callers write their stage summary to `ci-reports/db/shard-<i>.md`, including a skip reason when tests do not run. The workflow adds `dsp-ci-db-result-<i>.txt` with the command outcome and uploads the entire directory as `db-results-<i>`. `ci / db` requires every shard and artifact and includes each available stage summary even after failures.
-- `pnpm ci:browser` receives `CI_BROWSER_SHARD=<i>/<N>` and writes its report to `ci-reports/browser-blob/`. Each shard uploads that directory as `browser-blob-<i>` even when tests fail. DSP shards the `@dusk/test-reporters` Vitest self-tests, which run Playwright fixtures in Chromium and use Playwright's ffmpeg to record clips.
-- `pnpm ci:browser:merge` receives every artifact's files in `ci-reports/browser-blob/` and writes the browser job summary. Use distinct report filenames across shards because the workflow downloads them into one directory. `ci / browser` requires every report artifact, a successful result from every shard, and a successful merge. The merge script still runs after a failed shard or missing artifact and can summarize the reports that arrived.
+- DB shard callers write their stage summary to `ci-reports/db/shard-<i>.md`, including a skip reason when tests do not run. The workflow adds `dsp-ci-db-result-<i>.txt` with the command outcome and caches the entire directory as `db-results-<i>`. `ci / db` requires every shard and cache handoff and includes each available stage summary even after failures.
+- `pnpm ci:browser` receives `CI_BROWSER_SHARD=<i>/<N>` and writes its report to `ci-reports/browser-blob/`. Each shard caches that directory as `browser-blob-<i>` even when tests fail. DSP shards the `@dusk/test-reporters` Vitest self-tests, which run Playwright fixtures in Chromium and use Playwright's ffmpeg to record clips.
+- `pnpm ci:browser:merge` receives every shard cache's files in `ci-reports/browser-blob/` and writes the browser job summary. Use distinct report filenames across shards because the workflow downloads them into one directory. `ci / browser` requires every report cache, a successful result from every shard, and a successful merge. The merge script still runs after a failed shard or missing cache handoff and can summarize the reports that arrived.
 
 Package changes select the changed packages and their dependents. Workspace changes run every check across the workspace. Every shard must write at least one report file, even on a Markdown-only skip. Write a result marker with the skip reason when there are no reports. An empty or missing report directory fails the shard. DSP skips dependency installation and tests for Markdown-only changes and writes result markers for the enabled shards.
 
-Pass an optional caller plan through the string inputs `db-selection` and `browser-selection`. The exact plan value `empty` skips the matching matrix before runners start. The corresponding `ci / db` or `ci / browser` check reports the empty plan and passes. A nonempty plan still requires every shard and artifact. Use the same selection code the test scripts use. The caller should pass the plan output only after it verifies that the planner succeeded. An absent, unreadable or unrecognized output runs the full matrix. Schedules and opted-in pushes that cannot reuse PR tree proof run the full plan, even when the caller supplied `empty`. Tool mode keeps its combined gate.
+Pass an optional caller plan through the string inputs `db-selection` and `browser-selection`. The exact plan value `empty` skips the matching matrix before runners start. The corresponding `ci / db` or `ci / browser` check reports the empty plan and passes. A nonempty plan still requires every shard and cache handoff. Use the same selection code the test scripts use. The caller should pass the plan output only after it verifies that the planner succeeded. An absent, unreadable or unrecognized output runs the full matrix. Schedules and opted-in pushes that cannot reuse PR tree proof run the full plan, even when the caller supplied `empty`. Tool mode keeps its combined gate.
 
 ```yaml
 ci:
@@ -111,54 +111,41 @@ ci:
 
 DSP's gate writes Sindri JSON to `ci-reports/sindri.json` alongside the human log. Each selected workspace unit or DB suite writes a Mimir report under `.reports/`. The browser shard reports the outer `test-reporters-browser` self-test suite. Its nested Playwright fixture reports stay local. A failed gate check still runs the selected unit suites.
 
-Grant `actions: read`, `contents: read`, `pull-requests: read`, and `id-token: write` on the caller job that invokes reusable CI. Gate and browser use PR metadata to confirm the static lane. Default test jobs receive read permissions. Only the Mimir submission job and explicitly enabled Turbo cache test jobs have `id-token: write`. The workflow chooses the cache job before it starts and sets the cache mode in that job. Producing jobs upload `mimir.json`, `ci-reports/sindri.json`, and `.reports/` when present, including after a failed test command.
+Grant `actions: read`, `contents: read`, `pull-requests: read`, and `id-token: write` on the caller job that invokes reusable CI. Gate and browser use PR metadata to confirm the static lane. Default test jobs receive read permissions. Only the Mimir submission job and explicitly enabled Turbo cache test jobs have `id-token: write`. The workflow chooses the cache job before it starts and sets the cache mode in that job. Producing jobs cache `mimir.json`, `ci-reports/sindri.json`, and `.reports/` when present, including after a failed test command.
 
 `ci / Mimir / submit Mimir results` runs in `.github/workflows/submit-mimir.yml` on the caller's runner and checks out that workflow's DSP commit. DSP runs this job on pushes to `main` and its nightly schedule. DSP skips it on its own PRs because the local call follows the PR commit. Fork PRs skip submission. Callers can pass `submit-mimir-results: false` on branches where they want to skip delivery. The optional `mimir-url` input accepts `https://mimir.emetaline.com`.
 
 CI credentials come from Infisical through OIDC identities that Dusk administers.
 
-The submitter reads the repository and run ID from the GitHub context. The Actions API supplies producer job IDs, run attempts, and runner names. The artifact name matches the producer's attempt and `job.check_run_id`. The submitter selects producers from the current attempt. On a partial rerun, copied jobs keep their original archive, ID and attempt. Mimir joins results to the job that produced them.
+The submitter reads the repository and run ID from the GitHub context. The Actions API supplies producer job IDs, run attempts, and runner names. The cache key includes the run ID, producer's attempt and `job.check_run_id`. The submitter selects producers from the current attempt. On a partial rerun, copied jobs keep their original archive, ID and attempt. Mimir joins results to the job that produced them.
 
-Artifact listing and downloads retry HTTP 429 and 5xx after 2, 5 and 10 seconds. The push client retries only the failed Mimir request or storage PUT on HTTP 429, HTTP 5xx or network reachability failures, twice after one and two seconds. Mimir operations have a 30-second deadline and storage PUTs have a 60-second deadline, including response-body reads. At most four attachment PUT → stored pairs run concurrently. Attachment retries do not restart the report POST. The submission job fails if source validation fails, an expected archive is unreadable or missing, or any report, Sindri result or attachment remains unsubmitted after retries. Logs name the failed stage and pending attachment count. Timeouts fail submission. Logs show report and Sindri acceptance for each archive. Rerun the submission job in Actions to submit retained archives again. Replays use the producing jobs' original attempts and Sindri submission IDs. Handoff artifacts expire after one day. Opted-in callers delete them after successful CI as described below.
+Producer job lookups retry HTTP 429 and 5xx after 2, 5 and 10 seconds. The cache action handles cache transfer retries. The push client retries only the failed Mimir request or storage PUT on HTTP 429, HTTP 5xx or network reachability failures, twice after one and two seconds. Mimir operations have a 30-second deadline and storage PUTs have a 60-second deadline, including response-body reads. At most four attachment PUT → stored pairs run concurrently. Attachment retries do not restart the report POST. The submission job fails if source validation fails, an expected cache handoff is unreadable or missing, or any report, Sindri result or attachment remains unsubmitted after retries. Logs name the failed stage and pending attachment count. Timeouts fail submission. Logs show report and Sindri acceptance for each archive. Rerun the submission job in Actions to submit retained archives again. Replays use the producing jobs' original attempts and Sindri submission IDs. Cache handoffs remain available until backend eviction.
 
-### Artifact cleanup
+### Cache handoffs
 
-Every handoff upload has `retention-days: 1`: browser builds, browser blobs,
-Mimir archives, and unit and DB shard results. Add this sibling job after `ci` to
-delete those archives once all consumers finish successfully, including enabled
-Mimir submission and PR tree-proof recording:
+CI files live in the runner's Actions cache. On Blacksmith, the pinned
+`actions/cache/save` and `actions/cache/restore` v5 actions use Blacksmith's
+colocated backend instead of GitHub. Blacksmith documents 25 GB of free storage
+per repository per week, no extra cache charge, and least-recently-used eviction
+for entries last accessed more than seven days ago. DSP's hosted ARM jobs use
+GitHub's cache. Neither backend creates Actions artifacts.
+[Blacksmith cache docs](https://docs.blacksmith.sh/blacksmith-caching/dependencies-actions.md)
 
-```yaml
-cleanup:
-    needs: ci
-    if: ${{ !cancelled() }}
-    permissions:
-        actions: write
-    uses: Dusk-Studio/dsp/.github/workflows/cleanup-ci.yml@<DSP_SHA>
-    with:
-        runner: blacksmith-4vcpu-ubuntu-2404-arm
-        ci-result: ${{ needs.ci.result }}
-```
+Keys have the form `dsp-handoff-<run-id>-<producer-attempt>-<producer>`.
+Producer identities are `browser-build-<job-id>`, `browser-blob-<shard>-<job-id>`,
+`unit-results-<shard>-<job-id>`, `db-results-<shard>-<job-id>` and `mimir-<job-id>`.
+The browser plan reports its producing attempt, so rerun shards read that build.
+Fan-in jobs resolve copied producers through the jobs API, including their
+original execution, attempt and runner. Every required restore uses
+`fail-on-cache-miss: true`. Eviction fails the consumer; rerun the whole workflow
+to produce fresh handoffs. Cache entries have no one-day retention setting.
 
-Pin cleanup to the same DSP commit as reusable CI. It needs GitHub CLI and jq on
-the caller's Ubuntu runner. Cleanup runs no checkout or caller code. It lists
-only this run's artifacts, then deletes the known handoff names. It includes
-older attempts after a successful partial rerun because copied jobs can still
-consume those archives. Intentionally disabled or skipped Mimir submission leaves
-no consumer, so green runs delete those unused Mimir archives too.
+Mimir restores producer data before fetching its Infisical key. A restricted tar
+extractor writes only ordinary files and directories below a fresh temporary
+root. Absolute paths, traversal, links and special files fail restoration.
 
-A failed, cancelled or skipped `ci` keeps all archives for the one-day retry
-window. Fork PRs skip cleanup. After successful cleanup, rerunning only a consumer
-cannot reuse deleted inputs; rerun the whole workflow to produce fresh archives.
-The tiny `ci-pass-<tree>` proof lasts seven days and stays out of cleanup because
-a later push reads it.
-
-Keep `actions: read` on the existing `ci` call. Cleanup requests `actions: write`
-only in the separate workflow. GitHub validates nested permissions before job
-conditions, so an opt-in job inside reusable CI could reject callers that grant
-only read access even when the job would skip. Callers without this sibling keep
-the one-day expiration and their existing permissions.
-[GitHub reusable workflow permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#supported-keywords-for-jobs-that-call-a-reusable-workflow)
+Remove the sibling `cleanup` job when bumping DSP. There are no Actions artifacts
+to delete. Callers on older SHA pins retain their pinned cleanup workflow.
 
 ### Shared browser build
 
@@ -173,9 +160,9 @@ with:
         apps/admin/build/
 ```
 
-List one literal repository-relative file or directory per line. Include only build outputs that can be shared as an Actions artifact. Symlinks must use relative targets included in the archive. For a path under a symlink, list the link and its target. The job uploads the outputs in one archive per producing attempt with a manifest that records the paths, checkout commit, run ID and attempt. Shards unpack the archive before `pnpm ci:browser` and export its absolute root as `DSP_BROWSER_BUILD_DIR`. Paths inside the archive match the caller checkout. If app loads dependencies from the workspace, the caller can copy `"$DSP_BROWSER_BUILD_DIR/apps/app/build"` to `apps/app/build` before starting app.
+List one literal repository-relative file or directory per line. Include only build outputs that can be shared through the Actions cache. Symlinks must use relative targets included in the archive. For a path under a symlink, list the link and its target. The job caches the outputs in one archive per producing attempt with a manifest that records the paths, checkout commit, run ID and attempt. Shards unpack the archive before `pnpm ci:browser` and export its absolute root as `DSP_BROWSER_BUILD_DIR`. Paths inside the archive match the caller checkout. If app loads dependencies from the workspace, the caller can copy `"$DSP_BROWSER_BUILD_DIR/apps/app/build"` to `apps/app/build` before starting app.
 
-A failed or skipped required build, a missing artifact, or a manifest that disagrees with the shard checkout or producing run attempt fails the shards and `ci / browser`. The caller's browser command should use the shared outputs whenever `DSP_BROWSER_BUILD_DIR` is set. The build job supplies no test evidence. Browser shards still report their test results and supply any tree-proof evidence.
+A failed or skipped required build, a missing cache handoff, or a manifest that disagrees with the shard checkout or producing run attempt fails the shards and `ci / browser`. The caller's browser command should use the shared outputs whenever `DSP_BROWSER_BUILD_DIR` is set. The build job supplies no test evidence. Browser shards still report their test results and supply any tree-proof evidence.
 
 The caller could cache its build task in Turbo if the build inputs and outputs are covered by the task hash and output globs. Parallel shards can all miss the same cold cache, so the shared job runs the command once even on a miss. `turbo-remote-cache` supplies credentials only to the existing test jobs. The shared build job gets no Turbo cache credentials. Callers can cache Playwright browser downloads with `actions/cache` if needed.
 
@@ -183,6 +170,7 @@ The caller could cache its build task in Turbo if the build inputs and outputs a
 
 Existing DSP pins keep working until a caller re-pins. When updating the reusable workflow and submodule pin together:
 
+- Remove the sibling `cleanup` job; DSP no longer creates handoff artifacts.
 - Replace the required tool-mode check `ci / submit Mimir results` with `ci / Mimir / submit Mimir results`.
 - Grant `pull-requests: read` on the caller's `ci` job so reusable CI can confirm live PR labels.
 - Adopt the primary caller and separate `ci-label.yml` workflow below. Move label triggers out of the primary CI workflow, read the live lane on each PR run, and use the separate static and full concurrency groups in the example.
@@ -204,13 +192,13 @@ Before opting in, audit each cacheable `test:unit`, `test:db`, and `test:browser
 
 Sindri runs `node --test scripts/ci.test.mjs scripts/ci-tree.test.mjs` in the gate to check submissions, stage outcomes, and PR tree proof. Run it directly with Node and Python 3 to check the CI wiring. [Mimir issue #9](https://github.com/Dusk-Studio/mimir/issues/9) tracks acceptance.
 
-With `main-tree-skip: true`, a ready PR outside tool mode can upload `ci-pass-<tree>` for seven days. Gate, DB, unit tests and every browser shard must pass and supply positive evidence that their suites ran. When `CI_TREE_PROOF_REQUESTED=1`, each caller test command appends `dsp-tree-tested=true` to `GITHUB_OUTPUT` only after its selected suites run and pass. With units inside gate, gate supplies that evidence for both checks and unit tests. The workflow copies evidence from each shard's own archive and checks every planned shard. Missing or unreadable evidence, an explicitly empty plan, Markdown-only skips, cache-only results, drafts, static runs and failed stages leave the marker unset. DSP uses fresh passing Sindri and Mimir reports as its evidence and excludes suites with any cache replay.
+With `main-tree-skip: true`, a ready PR outside tool mode can record a tree-proof receipt in its mark job log. Reuse lasts seven days from the producing job's completion; no marker file is stored. Gate, DB, unit tests and every browser shard must pass and supply positive evidence that their suites ran. When `CI_TREE_PROOF_REQUESTED=1`, each caller test command appends `dsp-tree-tested=true` to `GITHUB_OUTPUT` only after its selected suites run and pass. With units inside gate, gate supplies that evidence for both checks and unit tests. The workflow copies evidence from each shard's own archive and checks every planned shard. Missing or unreadable evidence, an explicitly empty plan, Markdown-only skips, cache-only results, drafts, static runs and failed stages leave the marker unset. DSP uses fresh passing Sindri and Mimir reports as its evidence and excludes suites with any cache replay.
 
-The workflow captures each test job's checked-out commit and attaches it to its passing evidence. All required stages and shards must report the same PR merge commit. If any checkout differs or the evidence is unreadable, CI logs a notice and skips the marker. CI reads the tested commit's tree and first parent from the Git API, so a base update before all checkouts still allows a proof for the base the jobs tested. The marker records the proving run, attempt and job and a hash of the reusable workflow inputs. The hash excludes `db-shards`, `browser-shards` and `unit-shards` and includes every other input in key order. An invalid shard count prevents proof reuse and leaves validation to the shard planner. The mark job logs the marker with the uploaded artifact ID and digest. Tool mode skips both tree-proof jobs.
+The workflow captures each test job's checked-out commit and attaches it to its passing evidence. All required stages and shards must report the same PR merge commit. If any checkout differs or the evidence is unreadable, CI logs a notice and skips the marker. CI reads the tested commit's tree and first parent from the Git API, so a base update before all checkouts still allows a proof for the base the jobs tested. The marker records the proving run, attempt and job and a hash of the reusable workflow inputs. The hash excludes `db-shards`, `browser-shards` and `unit-shards` and includes every other input in key order. An invalid shard count prevents proof reuse and leaves validation to the shard planner. The mark job logs one `DSP_CI_TREE_PROOF` receipt bound to its run, attempt and job. Job logs do not count toward GitHub Actions artifact storage. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) Tool mode skips both tree-proof jobs.
 
-`main-tree-skip` defaults to `false`. An opted-in push can reuse a proof when the push tree and workflow inputs match the marker and the push's previous commit is the same first parent recorded by the PR. Keep the same suite selection rules on PR and push. The marker can't see a caller's selection, so a push that would run more than its PR, such as a full push after a scoped PR, still matches and skips. The full suite then runs only in the nightly. Callers with reduced PR plans must run the full suite on PRs whose changes cannot be scoped, such as lockfile and gitlink changes, because the push reuses the PR proof as-is. The Actions API must show an unexpired marker from a completed, successful `pull_request` in the same repository and caller workflow path, with a same-repository head. The run must reference the same pinned DSP reusable workflow SHA as the push. The lookup matches the artifact ID and digest to the successful mark job's receipt, then reads the recorded merge commit from the Git API. Its tree and first parent must match the receipt and push. Its second parent must match the PR head recorded by Actions. A rejected or missing proof requires the full suite. This includes a bundled multi-merge push with a different first parent, a forced push, an unreadable proof, and a changed workflow pin. The workflow sets `CI_TREE_PROOF=rejected` in the test jobs that run after an opted-in push falls back. Caller scripts must bypass affected selection when that value is set.
+`main-tree-skip` defaults to `false`. An opted-in push can reuse a proof when the push tree and workflow inputs match the marker and the push's previous commit is the same first parent recorded by the PR. Keep the same suite selection rules on PR and push. The marker can't see a caller's selection, so a push that would run more than its PR, such as a full push after a scoped PR, still matches and skips. The full suite then runs only in the nightly. Callers with reduced PR plans must run the full suite on PRs whose changes cannot be scoped, such as lockfile and gitlink changes, because the push reuses the PR proof as-is. The lookup resolves the pushed commit through `commits/<sha>/pulls`, requires its merged PR in the same repository, then lists successful PR runs for that PR head and caller workflow path. The Actions API must show a completed, successful `pull_request` with a same-repository head. The run must reference the same pinned DSP reusable workflow SHA as the push. The lookup requires one successful mark job with successful record and provenance steps, reads its single log receipt, verifies the receipt's run, attempt and job, then reads the recorded merge commit from the Git API. Its tree and first parent must match the receipt and push. Its second parent must match the PR head recorded by Actions. A rejected or missing proof requires the full suite. This includes a bundled multi-merge push with a different first parent, a forced push, an unreadable proof, and a changed workflow pin. The workflow sets `CI_TREE_PROOF=rejected` in the test jobs that run after an opted-in push falls back. Caller scripts must bypass affected selection when that value is set.
 
-The `reuse PR CI results` job looks up the proof and, on a hit, links the proving run in its summary and uploads a passed Mimir report with zero cases from the same runner. The report uses the caller's root `mimir.json` project and records the tree and proving run URL in its note. Gate, DB, unit, and browser jobs skip after the pointer upload succeeds. A pointer job failure fails the workflow and leaves the test jobs eligible to run.
+The `reuse PR CI results` job looks up the proof and, on a hit, links the proving run in its summary and uploads a passed Mimir report with zero cases from the same runner. The report uses the caller's root `mimir.json` project and records the tree and proving run URL in its note. Gate, DB, unit, and browser jobs skip after the pointer cache save and lookup succeed. A pointer job failure fails the workflow and leaves the test jobs eligible to run.
 
 A PR with the `risk:low` label runs static checks in `ci / gate`. Callers' `pnpm ci:gate` must honor `CI_STATIC_ONLY=1` and run typecheck, lint, formatting, and Sindri quality without unit or DB tests. DSP also omits its Node CI wiring tests in this lane. DB and unit jobs and browser shards and plans skip. Outside tool mode, `ci / browser` passes with a summary that lists the skipped suites. Tool mode runs its static gate and keeps its usual required checks.
 
