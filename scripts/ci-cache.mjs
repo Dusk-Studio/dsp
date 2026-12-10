@@ -1,0 +1,282 @@
+import { execFileSync } from "node:child_process";
+import {
+    cpSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const githubRetryDelays = [2_000, 5_000, 10_000];
+const cacheRevision = "caa296126883cff596d87d8935842f9db880ef25";
+const mimirPaths = "mimir.json\nci-reports/sindri.json\n.reports/";
+
+export function handoffKey(runId, attempt, producer) {
+    if (
+        ![runId, attempt].every(
+            (value) => Number.isSafeInteger(value) && value > 0,
+        ) ||
+        !/^[a-z0-9-]+$/u.test(producer)
+    )
+        throw new Error("Invalid cache handoff identity");
+    return `dsp-handoff-${runId}-${attempt}-${producer}`;
+}
+
+async function githubGet(github, path, waitForRetry) {
+    for (let retry = 0; ; retry++) {
+        const response = await fetch(github.api + path, {
+            headers: {
+                accept: "application/vnd.github+json",
+                authorization: `Bearer ${github.token}`,
+            },
+            signal: AbortSignal.timeout(120_000),
+        });
+        if (response.ok) return response;
+        await response.body?.cancel();
+        const delay = githubRetryDelays[retry];
+        if (
+            delay === undefined ||
+            (response.status !== 429 && response.status < 500)
+        ) {
+            throw new Error(`GitHub API returned HTTP ${response.status}`);
+        }
+        await waitForRetry(delay);
+    }
+}
+
+async function listRunItems(github, path, key, waitForRetry) {
+    const items = [];
+    for (let page = 1; ; page++) {
+        const response = await githubGet(
+            github,
+            `${path}?per_page=100&page=${page}`,
+            waitForRetry,
+        );
+        const batch = (await response.json())[key];
+        items.push(...batch);
+        if (batch.length < 100) return items;
+    }
+}
+
+function handoffStep(job, stepName) {
+    return job.steps?.find(
+        (step) => step.name === stepName && step.conclusion === "success",
+    );
+}
+
+function hasCopiedTimestamps(job) {
+    return Date.parse(job.created_at) > Date.parse(job.completed_at);
+}
+
+function isCopiedExecution(copy, original, stepName) {
+    const copyStep = handoffStep(copy, stepName);
+    const originalStep = handoffStep(original, stepName);
+    return (
+        hasCopiedTimestamps(copy) &&
+        copy.started_at &&
+        copy.started_at === original.started_at &&
+        copy.completed_at === original.completed_at &&
+        copy.runner_id != null &&
+        copy.runner_id === original.runner_id &&
+        copy.runner_name === original.runner_name &&
+        copyStep?.started_at &&
+        copyStep.started_at === originalStep?.started_at &&
+        copyStep.completed_at &&
+        copyStep.completed_at === originalStep.completed_at
+    );
+}
+
+export async function listHandoffProducers(
+    github,
+    kind = "mimir",
+    waitForRetry = sleep,
+) {
+    if (!Number.isSafeInteger(github.attempt) || github.attempt < 1) {
+        throw new Error("Missing GitHub run attempt");
+    }
+    const run = `/repos/${github.repository}/actions/runs/${github.runId}`;
+    const submitName = kind === "mimir" ? "Mimir / submit Mimir results" : kind;
+    const stepName =
+        kind === "mimir"
+            ? "Expect Mimir results cache"
+            : kind === "browser"
+              ? "Cache browser report"
+              : "Cache shard results";
+    const producerName =
+        kind === "mimir"
+            ? /^(gate|db|db tests with Turbo cache|reuse PR CI results|(browser|db|unit)-shard \([1-9]\d*\))$/u
+            : new RegExp(String.raw`^${kind}-shard \([1-9]\d*\)$`, "u");
+    let jobPrefix;
+    const producers = new Map();
+    // The current attempt owns the plan. Earlier attempts can only replace a
+    // copied job with the execution that produced its archive.
+    for (let attempt = github.attempt; attempt > 0; attempt--) {
+        const jobs = await listRunItems(
+            github,
+            `${run}/attempts/${attempt}/jobs`,
+            "jobs",
+            waitForRetry,
+        );
+        if (attempt === github.attempt) {
+            const submitJob = jobs.find(
+                (job) =>
+                    job.id === (github.consumerJobId ?? github.submissionJobId) &&
+                    job.run_id === github.runId,
+            );
+            if (!submitJob?.name.endsWith(` / ${submitName}`)) {
+                throw new Error(
+                    "Missing GitHub handoff consumer job in current attempt",
+                );
+            }
+            jobPrefix = submitJob.name.slice(0, -submitName.length);
+        }
+        for (const job of jobs) {
+            if (
+                job.run_id !== github.runId ||
+                !job.name.startsWith(jobPrefix) ||
+                !producerName.test(job.name.slice(jobPrefix.length))
+            ) {
+                continue;
+            }
+            const previous = producers.get(job.name);
+            if (previous?.attempt === attempt && previous.job.id !== job.id) {
+                throw new Error(
+                    `Duplicate GitHub producer job ${job.name} in attempt ${attempt}`,
+                );
+            }
+            if (
+                attempt === github.attempt ||
+                (previous && isCopiedExecution(previous.job, job, stepName))
+            ) {
+                producers.set(job.name, { job, attempt });
+            }
+        }
+        if (
+            ![...producers.values()].some(({ job }) => hasCopiedTimestamps(job))
+        ) {
+            break;
+        }
+    }
+    const selected = [...producers.values()].filter(
+        ({ job }) => kind !== "mimir" || handoffStep(job, stepName),
+    );
+    if (selected.some(({ job }) => hasCopiedTimestamps(job)))
+        throw new Error("Could not identify original handoff producer");
+    return selected;
+}
+
+// Only action steps receive the runtime token. Call this from github-script,
+// which also downloads the pinned cache action before invoking its bundle.
+export async function restoreCacheEntry(key, paths) {
+    const root = mkdtempSync(
+        join(process.env.RUNNER_TEMP || tmpdir(), "dsp-cache-"),
+    );
+    const bin = join(root, "bin");
+    const destination = join(root, "data");
+    mkdirSync(bin);
+    mkdirSync(destination);
+    cpSync(new URL("./ci-cache-tar.py", import.meta.url), join(bin, "tar"));
+    const action = resolve(
+        process.env.RUNNER_WORKSPACE,
+        `../_actions/actions/cache/${cacheRevision}/dist/restore-only/index.js`,
+    );
+    execFileSync(process.execPath, [action], {
+        cwd: destination,
+        stdio: "inherit",
+        env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            GITHUB_WORKSPACE: destination,
+            DSP_CACHE_DESTINATION: destination,
+            INPUT_PATH: paths,
+            INPUT_KEY: key,
+            "INPUT_RESTORE-KEYS": "",
+            "INPUT_LOOKUP-ONLY": "false",
+            "INPUT_FAIL-ON-CACHE-MISS": "true",
+        },
+    });
+    return destination;
+}
+
+export async function restoreMimirHandoffs(github, restore = restoreCacheEntry) {
+    const entries = {};
+    for (const { job, attempt } of await listHandoffProducers(github)) {
+        const key = handoffKey(github.runId, attempt, `mimir-${job.id}`);
+        const proof = job.name.endsWith(" / reuse PR CI results");
+        try {
+            const directory = await restore(key, proof ? "proof/" : mimirPaths);
+            entries[key] = {
+                directory: proof ? join(directory, "proof") : directory,
+            };
+        } catch {
+            entries[key] = { error: "Cache handoff is missing or unreadable" };
+        }
+    }
+    const manifest = join(process.env.RUNNER_TEMP, "dsp-mimir-handoffs.json");
+    writeFileSync(manifest, JSON.stringify(entries));
+    return manifest;
+}
+
+export function restoredMimirEntry(key) {
+    const entries = JSON.parse(
+        readFileSync(process.env.DSP_MIMIR_HANDOFFS, "utf8"),
+    );
+    const entry = entries[key];
+    if (!entry?.directory || entry.error)
+        throw new Error(entry?.error || "Missing restored cache handoff");
+    return entry.directory;
+}
+
+export async function restoreShardHandoffs(
+    github,
+    { kind, shards, reportDirectory, prefix },
+    restore = restoreCacheEntry,
+) {
+    if (
+        !Array.isArray(shards) ||
+        shards.length < 1 ||
+        shards.length > 256 ||
+        shards.some((n, i) => n !== i + 1)
+    )
+        throw new Error("Invalid shard plan");
+    const producers = await listHandoffProducers(github, kind);
+    let failed = 0;
+    for (const shard of shards) {
+        const matches = producers.filter(({ job }) =>
+            job.name.endsWith(` / ${kind}-shard (${shard})`),
+        );
+        try {
+            if (matches.length !== 1)
+                throw new Error("Missing or duplicate shard producer");
+            const { job, attempt } = matches[0];
+            const key = handoffKey(
+                github.runId,
+                attempt,
+                `${prefix}-${shard}-${job.id}`,
+            );
+            const directory = await restore(key, `${reportDirectory}/`);
+            const source = join(directory, reportDirectory);
+            if (!existsSync(source))
+                throw new Error("Missing restored shard directory");
+            cpSync(
+                source,
+                join(
+                    process.env.RUNNER_TEMP,
+                    "dsp-shard-archives",
+                    `${prefix}-${shard}`,
+                ),
+                { recursive: true },
+            );
+        } catch (error) {
+            console.error(
+                `Missing shard cache: ${prefix}-${shard}: ${error.message}`,
+            );
+            failed++;
+        }
+    }
+    if (failed) throw new Error(`Failed to restore ${failed} shard cache(s)`);
+}

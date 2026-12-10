@@ -17,7 +17,7 @@ import { Schema } from "effect";
 
 import { findTreeProof, treeProofConfig, treeProofReport } from "./ci-tree.mjs";
 
-// Fields from GitHub's artifact list, workflow run, and Git commit responses.
+// Fields from GitHub pull request, workflow run, job and Git commit responses.
 const repositoryId = 1481665111;
 const workflowPath = ".github/workflows/ci.yml";
 const tree = "26ba9d5580a8f7c99ca1ee616da9cccb68ae6678";
@@ -29,18 +29,14 @@ const workflowSha = mergeSha;
 const producerName = "ci / mark passed PR tree";
 const jobId = 146985245673;
 const config = "b".repeat(64);
-const digest = "2ad9ff84a16b27c5206f29e5cdf5ad35b049f0154da1549302018fcc68d1f170";
-const artifact = {
-    id: 16106155949,
-    digest: `sha256:${digest}`,
-    name: `ci-pass-${tree}`,
-    expired: false,
-    expires_at: "2026-12-14T21:18:57Z",
-    workflow_run: {
-        id: runId,
-        repository_id: repositoryId,
-        head_repository_id: repositoryId,
-    },
+const pushSha = "c".repeat(40);
+const pull = {
+    number: 45,
+    state: "closed",
+    merged_at: "2026-12-07T21:20:00Z",
+    merge_commit_sha: pushSha,
+    base: { repo: { id: repositoryId } },
+    head: { sha: headSha, repo: { id: repositoryId } },
 };
 const run = {
     id: runId,
@@ -73,9 +69,9 @@ const producerJob = {
     run_attempt: 1,
     status: "completed",
     conclusion: "success",
+    completed_at: "2026-12-07T21:19:00Z",
     steps: [
         { name: "Record the tested merge tree", conclusion: "success" },
-        { name: "Upload the PR tree marker", conclusion: "success" },
         { name: "Record marker provenance", conclusion: "success" },
     ],
 };
@@ -87,13 +83,12 @@ const receipt = {
     attempt: 1,
     jobId,
     mergeSha,
-    artifactId: artifact.id,
-    digest,
 };
 function lookup(
-    artifacts,
+    pulls = [pull],
     {
         runs = new Map([[runId, run]]),
+        candidates = [...runs.values()],
         jobs = [producerJob],
         proof = receipt,
         comparisonTree = tree,
@@ -103,6 +98,7 @@ function lookup(
     } = {},
 ) {
     return findTreeProof({
+        pushSha,
         tree: comparisonTree,
         base: comparisonBase,
         config,
@@ -113,11 +109,13 @@ function lookup(
         now: Date.parse("2026-12-07T21:19:00Z"),
         get: (path) => {
             requests.push(path);
+            if (path === `/commits/${pushSha}/pulls?per_page=100&page=1`)
+                return pulls;
             if (
                 path ===
-                `/actions/artifacts?name=ci-pass-${comparisonTree}&per_page=100&page=1`
+                `/actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=${headSha}&per_page=100&page=1`
             ) {
-                return { artifacts, total_count: artifacts.length };
+                return { workflow_runs: candidates };
             }
             if (
                 path ===
@@ -204,7 +202,7 @@ for (const [label, change] of Object.entries({
 })) {
     await test(`rejects a marker for ${label}`, async () => {
         assert.equal(
-            await lookup([artifact], {
+            await lookup([pull], {
                 runs: new Map([[runId, { ...run, ...change }]]),
             }),
             undefined,
@@ -213,33 +211,26 @@ for (const [label, change] of Object.entries({
 }
 
 for (const [label, change] of Object.entries({
-    "marked expired": { expired: true },
-    "past expiry": { expires_at: "2026-12-06T21:18:57Z" },
-    "fork artifact": {
-        workflow_run: { ...artifact.workflow_run, head_repository_id: 42 },
-    },
-    "other repository artifact": {
-        workflow_run: { ...artifact.workflow_run, repository_id: 42 },
-    },
-    "other artifact name": { name: "ci-pass-something-else" },
+    "open PR": { state: "open" },
+    "unmerged PR": { merged_at: null },
+    "other merge": { merge_commit_sha: base },
+    "fork PR": { head: { ...pull.head, repo: { id: 42 } } },
+    "other base repo": { base: { repo: { id: 42 } } },
 })) {
-    await test(`rejects ${label} before requesting the run`, async () => {
+    await test(`rejects ${label} before requesting runs`, async () => {
         const requests = [];
         assert.equal(
-            await lookup([{ ...artifact, ...change }], { requests }),
+            await lookup([{ ...pull, ...change }], { requests }),
             undefined,
         );
         assert.deepEqual(requests, [
-            `/actions/artifacts?name=ci-pass-${tree}&per_page=100&page=1`,
+            `/commits/${pushSha}/pulls?per_page=100&page=1`,
         ]);
     });
 }
 
 await test("same tree proof cannot cover a push with a different change selection base", async () => {
-    assert.equal(
-        await lookup([artifact], { comparisonBase: mergeSha }),
-        undefined,
-    );
+    assert.equal(await lookup([pull], { comparisonBase: mergeSha }), undefined);
 });
 
 await test("the push CLI reuses an eligible PR tree proof", async (t) => {
@@ -310,9 +301,15 @@ await test("the push CLI reuses an eligible PR tree proof", async (t) => {
             run_id: currentRunId,
             name: "ci / reuse PR CI results",
         },
-        [`/actions/artifacts?name=ci-pass-${testedTree}&per_page=100&page=1`]: {
-            artifacts: [{ ...artifact, name: `ci-pass-${testedTree}` }],
-        },
+        [`/commits/${after}/pulls?per_page=100&page=1`]: [
+            {
+                ...pull,
+                head: { ...pull.head, sha: prHead },
+                merge_commit_sha: after,
+            },
+        ],
+        [`/actions/workflows/ci.yml/runs?event=pull_request&status=success&head_sha=${prHead}&per_page=100&page=1`]:
+            { workflow_runs: [{ ...run, head_sha: prHead }] },
         [`/actions/runs/${runId}`]: { ...run, head_sha: prHead },
         [`/actions/runs/${runId}/attempts/1/jobs?per_page=100&page=1`]: {
             jobs: [producerJob],
@@ -620,18 +617,9 @@ await test("shard proof needs a positive marker from every planned shard", () =>
                 for (const name of filenames) {
                     writeFileSync(join(input, name), `${mergeSha}\n`);
                 }
-                execFileSync(
-                    "python3",
-                    [
-                        "-I",
-                        "-m",
-                        "zipfile",
-                        "-c",
-                        join(directory, "artifact.zip"),
-                        ...filenames,
-                    ],
-                    { cwd: input },
-                );
+                for (const name of filenames) {
+                    writeFileSync(join(directory, name), `${mergeSha}\n`);
+                }
             }
             execFileSync("bash", ["-eo", "pipefail", "-c", extract], {
                 cwd,
@@ -801,7 +789,7 @@ await test("the PR tree marker uses the merge commit tested by all stages", asyn
 
 await test("rejects a receipt tree that matches the push but differs from the merge commit", async () => {
     assert.equal(
-        await lookup([{ ...artifact, name: `ci-pass-${headSha}` }], {
+        await lookup([pull], {
             proof: { ...receipt, tree: headSha },
             comparisonTree: headSha,
         }),
@@ -811,7 +799,7 @@ await test("rejects a receipt tree that matches the push but differs from the me
 
 await test("rejects a receipt base that matches the push but differs from the merge commit's first parent", async () => {
     assert.equal(
-        await lookup([artifact], {
+        await lookup([pull], {
             proof: { ...receipt, base: headSha },
             comparisonBase: headSha,
         }),
@@ -821,7 +809,7 @@ await test("rejects a receipt base that matches the push but differs from the me
 
 await test("rejects a merge commit whose second parent differs from the run's head", async () => {
     assert.equal(
-        await lookup([artifact], {
+        await lookup([pull], {
             runs: new Map([[runId, { ...run, head_sha: base }]]),
         }),
         undefined,
@@ -829,12 +817,12 @@ await test("rejects a merge commit whose second parent differs from the run's he
 });
 
 await test("falls back when GitHub cannot return the merge commit", async () => {
-    assert.equal(await lookup([artifact], { commits: new Map() }), undefined);
+    assert.equal(await lookup([pull], { commits: new Map() }), undefined);
 });
 
 await test("a successful run cannot lend its name to an artifact from a different job", async () => {
     assert.equal(
-        await lookup([artifact], {
+        await lookup([pull], {
             jobs: [{ ...producerJob, name: "ci / gate" }],
         }),
         undefined,
@@ -842,8 +830,6 @@ await test("a successful run cannot lend its name to an artifact from a differen
 });
 
 for (const [label, change] of Object.entries({
-    "wrong artifact ID": { artifactId: artifact.id + 1 },
-    "wrong artifact digest": { digest: "0".repeat(64) },
     "wrong run": { runId: runId + 1 },
     "wrong attempt": { attempt: 2 },
     "wrong tree": { tree: mergeSha },
@@ -852,7 +838,7 @@ for (const [label, change] of Object.entries({
 })) {
     await test(`rejects a producer receipt with the ${label}`, async () => {
         assert.equal(
-            await lookup([artifact], { proof: { ...receipt, ...change } }),
+            await lookup([pull], { proof: { ...receipt, ...change } }),
             undefined,
         );
     });
@@ -891,65 +877,40 @@ await test("failed pointer preparation leaves every suite eligible", () => {
         }
     }
 });
-await test("tree reuse is confirmed only after the pointer artifact uploads", () => {
+await test("tree reuse is confirmed only after the pointer cache saves", () => {
     const workflow = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
     );
     const job =
         workflow.match(/^    tree-proof:\n(?:^ {8}.*\n|^\n)*/mu)?.[0] ?? "";
-    assert.doesNotMatch(workflow, /^    tree-lookup:/mu);
     assert.match(job, /reused:.*steps\.confirm-upload\.outputs\.reused/u);
-    assert.match(job, /if:.*steps\.lookup\.outputs\.report != ''/u);
-    assert.match(
-        job,
-        /id: upload-proof\n +if:.*steps\.write-proof\.outcome == 'success'/u,
-    );
-    const step =
-        /- name: Expect Mimir results artifact\n +if:.*steps\.upload-proof\.outcome == 'success'[^]*?run: \|\n((?:^ {18}.*\n)+)/mu.exec(
-            job,
-        );
-    assert.ok(step);
-    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-pointer-"));
-    const output = join(workspace.path, "output");
-    for (const { id, status, marker } of [
-        { id: "", status: 1, marker: "" },
-        { id: "16106155949", status: 0, marker: "reused=true\n" },
-    ]) {
-        writeFileSync(output, "");
-        const check = execFileSync(
-            "bash",
-            ["-c", 'bash -eo pipefail -c "$SCRIPT"; printf "%s" "$?"'],
-            {
-                encoding: "utf8",
-                env: {
-                    ...process.env,
-                    SCRIPT: step[1],
-                    GITHUB_OUTPUT: output,
-                    ARTIFACT_ID: id,
-                },
-            },
-        );
-        assert.equal(Number(check), status);
-        assert.equal(readFileSync(output, "utf8"), marker);
-    }
+    assert.match(job, /if:.*steps\.upload-proof\.outcome == 'success'/u);
+    assert.match(job, /uses: actions\/cache\/save@/u);
 });
 
-await test("finds the trusted marker among several and falls back on API error", async () => {
-    const other = {
-        ...artifact,
-        workflow_run: { ...artifact.workflow_run, id: 123 },
-    };
+await test("finds the trusted run among several and falls back on API error", async () => {
+    const other = { ...run, id: 123, conclusion: "failure" };
     assert.equal(
-        await lookup([other, artifact], {
+        await lookup([pull], {
+            candidates: [other, run],
             runs: new Map([
-                [123, { ...run, id: 123, conclusion: "failure" }],
+                [123, other],
                 [runId, run],
             ]),
         }),
         runId,
     );
-    assert.equal(await lookup([other, artifact]), undefined);
+    assert.equal(await lookup([pull], { runs: new Map() }), undefined);
+});
+
+await test("rejects proof older than the seven-day reuse window", async () => {
+    assert.equal(
+        await lookup([pull], {
+            jobs: [{ ...producerJob, completed_at: "2026-11-29T21:19:00Z" }],
+        }),
+        undefined,
+    );
 });
 
 await test("the pointer decodes as a passed Mimir report with no cases", () => {

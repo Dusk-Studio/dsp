@@ -49,6 +49,25 @@ jobs:
                   node-version-file: package.json
                   package-manager-cache: false
             - run: pnpm install --frozen-lockfile --ignore-scripts
+            - name: Load the pinned cache action
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  key: dsp-cache-action-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: .dsp-cache-action-bootstrap
+                  lookup-only: true
+            - name: Restore producer handoffs before fetching credentials
+              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+              env:
+                  DSP_SUBMISSION_JOB_ID: ${{ job.check_run_id }}
+              with:
+                  script: |
+                      const {restoreMimirHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/scripts/ci-cache.mjs`);
+                      const manifest = await restoreMimirHandoffs({
+                          api: process.env.GITHUB_API_URL, token: core.getInput('github-token', {required: true}),
+                          repository: process.env.GITHUB_REPOSITORY, runId: context.runId,
+                          attempt: Number(process.env.GITHUB_RUN_ATTEMPT), submissionJobId: Number(process.env.DSP_SUBMISSION_JOB_ID),
+                      });
+                      core.exportVariable('DSP_MIMIR_HANDOFFS', manifest);
             - name: Fetch Mimir ingest key
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1

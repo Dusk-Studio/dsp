@@ -4,7 +4,8 @@
             "entry": [
                 "sindri.config.ts",
                 "scripts/ci.test.mjs",
-                "scripts/ci-tree.test.mjs"
+                "scripts/ci-tree.test.mjs",
+                "scripts/ci-cache.mjs"
             ]
         },
         "packages/*": { "entry": ["index.ts", "**/*.test.ts", "test/**/*.ts"] }
