@@ -422,6 +422,65 @@ function browserBuildWorkflow() {
     };
 }
 
+await test("tree-proof fallback env belongs only to test jobs", () => {
+    const source = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const [workflow, jobs] = source.split("\njobs:\n");
+    assert.doesNotMatch(workflow, /CI_TREE_PROOF:/u);
+    const fallback = source.match(
+        /CI_TREE_PROOF: &tree-proof-fallback \$\{\{ (.*) \}\}/u,
+    )?.[1];
+    assert.ok(fallback);
+    const expression = fallback.replace(
+        /\binputs\.([\w-]+)/gu,
+        (_, key) => `inputs[${JSON.stringify(key)}]`,
+    );
+    for (const [event, enabled, toolMode, expected] of [
+        ["push", true, false, "rejected"],
+        ["push", false, false, ""],
+        ["push", true, true, ""],
+        ["pull_request", true, false, ""],
+        ["schedule", true, false, ""],
+    ]) {
+        assert.equal(
+            runInNewContext(expression, {
+                inputs: { "main-tree-skip": enabled, "tool-mode": toolMode },
+                github: { event_name: event },
+            }),
+            expected,
+        );
+    }
+    const testJobs = new Set([
+        "gate",
+        "gate-cache",
+        "browser-shard",
+        "browser-shard-cache",
+        "unit-shard",
+        "unit-shard-cache",
+        "db-shard",
+        "db-shard-cache",
+        "db",
+        "db-cache",
+    ]);
+    const envAnchors = new Map();
+    for (const match of jobs.matchAll(
+        /^ {4}([\w-]+):\n((?:^ {8}.*\n|^\n)*)/gmu,
+    )) {
+        const [, name, job] = match;
+        let env =
+            job.match(/^ {8}env:(?: &([\w-]+))?\n((?:^ {12}.*\n)+)/mu)?.[2] ?? "";
+        const anchor = job.match(/^ {8}env: &([\w-]+)/mu)?.[1];
+        if (anchor) envAnchors.set(anchor, env);
+        const alias = job.match(/^ {8}env: \*([\w-]+)/mu)?.[1];
+        if (alias) env = envAnchors.get(alias) ?? "";
+        assert.equal(/CI_TREE_PROOF:/u.test(env), testJobs.has(name), name);
+        if (testJobs.has(name)) testJobs.delete(name);
+    }
+    assert.equal(testJobs.size, 0, "every test job was checked");
+});
+
 await test("a rejected push proof ignores empty DB and browser selections", () => {
     const source = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
@@ -483,6 +542,20 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
             directory,
         );
     }
+    needs["tree-proof"].outputs.reused = "true";
+    for (const name of [
+        "gate",
+        "gate-cache",
+        "plan",
+        "unit-plan",
+        "db-plan",
+        "db",
+        "db-cache",
+        "browser",
+    ]) {
+        assert.equal(evaluate(name, "if", inputs, needs), false, name);
+    }
+    needs["tree-proof"].outputs.reused = "";
     const shell = (anchor) => {
         const step = source.match(
             new RegExp(`^ {12}- &${anchor}\\n(?:^ {14}.*\\n)+`, "m"),
