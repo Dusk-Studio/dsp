@@ -77,9 +77,7 @@ on:
 env:
     # Caller scripts decide whether to install dependencies after inspecting the diff.
     PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
-    # Test jobs on an opted-in push only run when the proof did not complete.
     CI_TREE_PROOF_REQUESTED: ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'pull_request' && !github.event.pull_request.draft && '1' || '' }}
-    CI_TREE_PROOF: ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'push' && 'rejected' || '' }}
     TEST_DB_DISPOSABLE: ${{ inputs.postgres && '1' || '' }}
     TEST_DATABASE_URL: ${{ inputs.postgres && 'postgresql://ci:ci-local-only@localhost:5432/ci_test' || '' }}
     REDIS_URL: ${{ inputs.postgres && 'redis://127.0.0.1:6379/1' || '' }}
@@ -179,7 +177,9 @@ jobs:
         timeout-minutes: ${{ inputs.tool-mode && inputs.db-timeout-minutes || 20 }}
         outputs: &gate-test-evidence
             tested-commit: ${{ steps.gate-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
+        # These test jobs only run when tree-proof reuse did not complete.
         env: &gate-env
+            CI_TREE_PROOF: &tree-proof-fallback ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'push' && 'rejected' || '' }}
             CI_STATIC_ONLY: ${{ github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low'))) && '1' || '' }}
             CI_UNIT_SHARDED: ${{ inputs.unit-shards > 1 && '1' || '' }}
         services: &test-services
@@ -617,6 +617,7 @@ jobs:
             matrix:
                 shard: ${{ fromJSON(needs.plan.outputs.shards) }}
         env: &browser-shard-env
+            CI_TREE_PROOF: *tree-proof-fallback
             CI_BROWSER_SHARD: ${{ matrix.shard }}/${{ inputs.browser-shards }}
             DSP_CI_REPORT_DIR: ci-reports/browser-blob
             DSP_CI_TEST_KIND: browser
@@ -886,6 +887,7 @@ jobs:
             matrix:
                 shard: ${{ fromJSON(needs.unit-plan.outputs.shards) }}
         env: &unit-shard-env
+            CI_TREE_PROOF: *tree-proof-fallback
             CI_UNIT_SHARD: ${{ matrix.shard }}/${{ inputs.unit-shards }}
             DSP_CI_REPORT_DIR: ci-reports/unit
             DSP_CI_ARTIFACT_PREFIX: unit-results
@@ -1043,6 +1045,7 @@ jobs:
             matrix:
                 shard: ${{ fromJSON(needs.db-plan.outputs.shards) }}
         env: &db-shard-env
+            CI_TREE_PROOF: *tree-proof-fallback
             CI_DB_SHARD: ${{ matrix.shard }}/${{ inputs.db-shards }}
             DSP_CI_REPORT_DIR: ci-reports/db
             DSP_CI_ARTIFACT_PREFIX: db-results
@@ -1100,6 +1103,7 @@ jobs:
                     (steps.db-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit) ||
                     needs.db-cache.outputs.tested-commit || '' }}
         env:
+            CI_TREE_PROOF: *tree-proof-fallback
             DSP_CI_AGGREGATE_ONLY: ${{ (inputs.db-shards != 1 || (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && 'true' || '' }}
             DSP_CI_SHARDS: ${{ needs.db-plan.outputs.shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: db-results
@@ -1159,6 +1163,8 @@ jobs:
             tested-commit: ${{ steps.db-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
         runs-on: ${{ inputs.runner }}
         timeout-minutes: ${{ inputs.db-timeout-minutes }}
+        env:
+            CI_TREE_PROOF: *tree-proof-fallback
         services: *test-services
         steps:
             - *checkout
