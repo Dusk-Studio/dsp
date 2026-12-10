@@ -32,6 +32,157 @@ const passingResult = {
     exceptionCount: 0,
 };
 
+await test("CI handoffs expire after one day and only green same-repository runs clean up", () => {
+    const reusable = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const cleanup = readFileSync(
+        new URL("../.github/workflows/cleanup-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const caller = readFileSync(
+        new URL("../.github/workflows/ci.yml", import.meta.url),
+        "utf8",
+    );
+    const uploads = [
+        ...reusable.matchAll(
+            /uses: actions\/upload-artifact[^\n]*\n((?:^ {14,}.*\n)+)/gmu,
+        ),
+    ];
+    assert.equal(uploads.length, 6);
+    for (const [, upload] of uploads) {
+        assert.match(upload, /retention-days: /u);
+        assert.match(
+            upload,
+            /retention-days: 7/u.test(upload)
+                ? /name: ci-pass-/u
+                : /retention-days: 1/u,
+        );
+    }
+    assert.doesNotMatch(reusable, /actions: write/u);
+    assert.match(caller, /cleanup:\n +needs: ci/u);
+    assert.match(caller, /ci-result: \$\{\{ needs.ci.result \}\}/u);
+    const expression = cleanup.match(/^        if: \$\{\{ (.*) \}\}$/mu)?.[1];
+    assert.ok(expression);
+    const condition = expression.replaceAll(
+        "inputs.ci-result",
+        'inputs["ci-result"]',
+    );
+    for (const result of ["success", "failure", "cancelled", "skipped", ""]) {
+        for (const fork of [false, true]) {
+            assert.equal(
+                runInNewContext(condition, {
+                    inputs: { "ci-result": result },
+                    github: {
+                        repository: "Dusk-Studio/dsp",
+                        event_name: "pull_request",
+                        event: {
+                            pull_request: {
+                                head: {
+                                    repo: {
+                                        full_name: fork
+                                            ? "other/dsp"
+                                            : "Dusk-Studio/dsp",
+                                    },
+                                },
+                            },
+                        },
+                    },
+                }),
+                result === "success" && !fork,
+            );
+        }
+    }
+    assert.equal(
+        runInNewContext(condition, {
+            inputs: { "ci-result": "success" },
+            github: { event_name: "push" },
+        }),
+        true,
+    );
+});
+
+await test("cleanup deletes only run handoffs after listing every page, and fails closed on API errors", () => {
+    const cleanup = readFileSync(
+        new URL("../.github/workflows/cleanup-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const body = cleanup.match(
+        /^              run: \|\n((?:^ {18}.*\n|^\n)+)/mu,
+    )?.[1];
+    assert.ok(body);
+    const script = body.replace(/^ {18}/gmu, "");
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-cleanup-"));
+    const directory = workspace.path;
+    const log = join(directory, "calls.jsonl");
+    const gh = join(directory, "gh");
+    writeFileSync(
+        gh,
+        `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+appendFileSync(process.env.PROOF_LOG, JSON.stringify(args) + "\\n");
+if (args.includes("--paginate")) {
+    console.log(JSON.stringify({ artifacts: [
+        { id: 1, name: "dsp-browser-build-1" },
+        { id: 2, name: "browser-blob-1" },
+        { id: 3, name: "dsp-mimir-1-123" },
+        { id: 4, name: "unit-results-1" },
+    ] }));
+    if (process.env.PROOF_FAILURE === "list") process.exit(1);
+    console.log(JSON.stringify({ artifacts: [
+        { id: 5, name: "db-results-2" },
+        { id: 6, name: "ci-pass-abc" },
+        { id: 7, name: "user-report" },
+        { id: 8, name: "dsp-mimir-2-456" },
+        { id: 9, name: "browser-blob-1-backup" },
+    ] }));
+} else if (process.env.PROOF_FAILURE === "delete") process.exit(1);
+`,
+    );
+    chmodSync(gh, 0o755);
+    const run = (failure = "") => {
+        writeFileSync(log, "");
+        const result = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+            encoding: "utf8",
+            env: {
+                ...process.env,
+                PATH: `${directory}:${process.env.PATH}`,
+                GITHUB_REPOSITORY: "Dusk-Studio/dsp",
+                GITHUB_RUN_ID: "123",
+                GITHUB_STEP_SUMMARY: join(directory, "summary"),
+                PROOF_LOG: log,
+                PROOF_FAILURE: failure,
+            },
+        });
+        const calls = readFileSync(log, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line));
+        return { result, calls };
+    };
+    const passing = run();
+    assert.equal(passing.result.status, 0, passing.result.stderr);
+    assert.deepEqual(passing.calls[0], [
+        "api",
+        "--paginate",
+        "repos/Dusk-Studio/dsp/actions/runs/123/artifacts?per_page=100",
+    ]);
+    assert.deepEqual(
+        passing.calls.slice(1).map((args) => args.at(-1)),
+        [1, 2, 3, 4, 5, 8].map(
+            (id) => `repos/Dusk-Studio/dsp/actions/artifacts/${id}`,
+        ),
+    );
+    const listFailure = run("list");
+    assert.notEqual(listFailure.result.status, 0);
+    assert.equal(listFailure.calls.length, 1);
+    const deleteFailure = run("delete");
+    assert.notEqual(deleteFailure.result.status, 0);
+    assert.equal(deleteFailure.calls.length, 2);
+});
+
 await test("CI reads live PR labels and keeps label and static runs out of full CI concurrency", () => {
     const caller = readFileSync(
         new URL("../.github/workflows/ci.yml", import.meta.url),
@@ -642,7 +793,12 @@ await test("DSP uses hosted ARM, product examples use Blacksmith, and reusable j
         [...workflow.matchAll(/^ *runs-on: (.*)$/gmu)].map(
             ([, runner]) => runner,
         );
-    for (const workflow of ["reusable-ci", "submit-mimir", "cancel-static-ci"]) {
+    for (const workflow of [
+        "reusable-ci",
+        "submit-mimir",
+        "cancel-static-ci",
+        "cleanup-ci",
+    ]) {
         const labels = runners(read(workflow));
         assert.ok(labels.length);
         for (const label of labels) assert.equal(label, "${{ inputs.runner }}");
@@ -651,7 +807,7 @@ await test("DSP uses hosted ARM, product examples use Blacksmith, and reusable j
     const runner = "ubuntu-24.04-arm";
     assert.deepEqual(
         [...caller.matchAll(/^ *runner: (.*)$/gmu)].map(([, label]) => label),
-        [runner, runner],
+        [runner, runner, runner],
     );
     assert.deepEqual(runners(caller), [runner]);
     assert.deepEqual(runners(read("ci-label")), [runner]);
@@ -660,7 +816,7 @@ await test("DSP uses hosted ARM, product examples use Blacksmith, and reusable j
     assert.deepEqual(runners(docs), [productRunner]);
     assert.deepEqual(
         [...docs.matchAll(/^ *runner: (.*)$/gmu)].map(([, label]) => label),
-        [productRunner, productRunner, productRunner],
+        [productRunner, productRunner, productRunner, productRunner],
     );
 });
 

@@ -119,7 +119,46 @@ CI credentials come from Infisical through OIDC identities that Dusk administers
 
 The submitter reads the repository and run ID from the GitHub context. The Actions API supplies producer job IDs, run attempts, and runner names. The artifact name matches the producer's attempt and `job.check_run_id`. The submitter selects producers from the current attempt. On a partial rerun, copied jobs keep their original archive, ID and attempt. Mimir joins results to the job that produced them.
 
-Artifact listing and downloads retry HTTP 429 and 5xx after 2, 5 and 10 seconds. The push client retries only the failed Mimir request or storage PUT on HTTP 429, HTTP 5xx or network reachability failures, twice after one and two seconds. Mimir operations have a 30-second deadline and storage PUTs have a 60-second deadline, including response-body reads. At most four attachment PUT → stored pairs run concurrently. Attachment retries do not restart the report POST. The submission job fails if source validation fails, an expected archive is unreadable or missing, or any report, Sindri result or attachment remains unsubmitted after retries. Logs name the failed stage and pending attachment count. Timeouts fail submission. Logs show report and Sindri acceptance for each archive. Rerun the submission job in Actions to submit retained archives again. Replays use the producing jobs' original attempts and Sindri submission IDs. Artifact uploads use the repository's retention settings.
+Artifact listing and downloads retry HTTP 429 and 5xx after 2, 5 and 10 seconds. The push client retries only the failed Mimir request or storage PUT on HTTP 429, HTTP 5xx or network reachability failures, twice after one and two seconds. Mimir operations have a 30-second deadline and storage PUTs have a 60-second deadline, including response-body reads. At most four attachment PUT → stored pairs run concurrently. Attachment retries do not restart the report POST. The submission job fails if source validation fails, an expected archive is unreadable or missing, or any report, Sindri result or attachment remains unsubmitted after retries. Logs name the failed stage and pending attachment count. Timeouts fail submission. Logs show report and Sindri acceptance for each archive. Rerun the submission job in Actions to submit retained archives again. Replays use the producing jobs' original attempts and Sindri submission IDs. Handoff artifacts expire after one day. Opted-in callers delete them after successful CI as described below.
+
+### Artifact cleanup
+
+Every handoff upload has `retention-days: 1`: browser builds, browser blobs,
+Mimir archives, and unit and DB shard results. Add this sibling job after `ci` to
+delete those archives once all consumers finish successfully, including enabled
+Mimir submission and PR tree-proof recording:
+
+```yaml
+cleanup:
+    needs: ci
+    if: ${{ !cancelled() }}
+    permissions:
+        actions: write
+    uses: Dusk-Studio/dsp/.github/workflows/cleanup-ci.yml@<DSP_SHA>
+    with:
+        runner: blacksmith-4vcpu-ubuntu-2404-arm
+        ci-result: ${{ needs.ci.result }}
+```
+
+Pin cleanup to the same DSP commit as reusable CI. It needs GitHub CLI and jq on
+the caller's Ubuntu runner. Cleanup runs no checkout or caller code. It lists
+only this run's artifacts, then deletes the known handoff names. It includes
+older attempts after a successful partial rerun because copied jobs can still
+consume those archives. Intentionally disabled or skipped Mimir submission leaves
+no consumer, so green runs delete those unused Mimir archives too.
+
+A failed, cancelled or skipped `ci` keeps all archives for the one-day retry
+window. Fork PRs skip cleanup. After successful cleanup, rerunning only a consumer
+cannot reuse deleted inputs; rerun the whole workflow to produce fresh archives.
+The tiny `ci-pass-<tree>` proof lasts seven days and stays out of cleanup because
+a later push reads it.
+
+Keep `actions: read` on the existing `ci` call. Cleanup requests `actions: write`
+only in the separate workflow. GitHub validates nested permissions before job
+conditions, so an opt-in job inside reusable CI could reject callers that grant
+only read access even when the job would skip. Callers without this sibling keep
+the one-day expiration and their existing permissions.
+[GitHub reusable workflow permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#supported-keywords-for-jobs-that-call-a-reusable-workflow)
 
 ### Shared browser build
 

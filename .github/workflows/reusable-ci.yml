@@ -153,6 +153,7 @@ jobs:
               with:
                   name: dsp-mimir-${{ github.run_attempt }}-${{ job.check_run_id }}
                   path: proof/
+                  retention-days: 1
                   if-no-files-found: error
                   include-hidden-files: true
             - name: Expect Mimir results artifact
@@ -382,6 +383,7 @@ jobs:
                       mimir.json
                       ci-reports/sindri.json
                       .reports/
+                  retention-days: 1
                   if-no-files-found: ignore
                   include-hidden-files: true
             - &expect-mimir-results
@@ -592,6 +594,7 @@ jobs:
               with:
                   name: dsp-browser-build-${{ github.run_attempt }}
                   path: ${{ runner.temp }}/dsp-browser-build-archive/
+                  retention-days: 1
                   if-no-files-found: error
 
     # A matrix emitted before a failed build lets each shard report the build failure.
@@ -703,6 +706,7 @@ jobs:
               with:
                   name: browser-blob-${{ matrix.shard }}
                   path: ci-reports/browser-blob/
+                  retention-days: 1
                   if-no-files-found: error
                   overwrite: true
                   include-hidden-files: true
@@ -902,6 +906,7 @@ jobs:
               with:
                   name: ${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}
                   path: ${{ env.DSP_CI_REPORT_DIR }}/
+                  retention-days: 1
                   if-no-files-found: error
                   overwrite: true
                   include-hidden-files: true
