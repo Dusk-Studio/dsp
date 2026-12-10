@@ -48,112 +48,7 @@ await test("CI handoffs use cache without artifact storage or cleanup permission
     assert.match(reusable, /actions\/cache\/save@/u);
 });
 
-await test("CI reads live PR labels and keeps label and static runs out of full CI concurrency", () => {
-    const caller = readFileSync(
-        new URL("../.github/workflows/ci.yml", import.meta.url),
-        "utf8",
-    );
-    const labels = readFileSync(
-        new URL("../.github/workflows/ci-label.yml", import.meta.url),
-        "utf8",
-    );
-    const docs = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
-    const concurrency = /^ {8}concurrency:\n(?:^ {12}.*\n)+/m;
-    const block = caller.match(concurrency)?.[0];
-    assert.ok(block);
-    assert.equal(docs.match(concurrency)?.[0], block);
-    assert.match(block, /needs\.lane\.outputs\.lane == 'static' && '-static'/u);
-    assert.match(block, /github\.run_attempt == 1.*format\('run-\{0\}'/u);
-    assert.match(block, /cancel-in-progress: .*github\.run_attempt == 1/u);
-    assert.doesNotMatch(caller, /types:.*\b(un)?labeled\b/u);
-    assert.match(labels, /types: \[labeled, unlabeled\]/u);
-    assert.match(labels, /github\.event\.label\.name == 'risk:low'/u);
-    assert.match(caller, /pr-ci-lane: .*needs\.lane\.outputs\.lane/u);
-
-    const select = caller.match(
-        /- name: Read live PR labels[^]*?run: \|\n((?:^ {18}.*\n)+)/mu,
-    );
-    assert.ok(select);
-    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-live-lane-"));
-    writeFileSync(
-        join(workspace.path, "curl"),
-        '#!/bin/sh\nprintf "%s\\n" "$CURRENT_PR"\n',
-        { mode: 0o755 },
-    );
-    const head = "a".repeat(40);
-    for (const { liveLabels, repository, lane } of [
-        {
-            liveLabels: ["risk:low"],
-            repository: "Dusk-Studio/dsp",
-            lane: "static",
-        },
-        { liveLabels: [], repository: "Dusk-Studio/dsp", lane: "full" },
-        {
-            liveLabels: ["documentation"],
-            repository: "Dusk-Studio/dsp",
-            lane: "full",
-        },
-        { liveLabels: ["risk:low"], repository: "fork/dsp", lane: "full" },
-    ]) {
-        const output = join(workspace.path, "output");
-        writeFileSync(output, "");
-        const result = spawnSync("bash", ["-eo", "pipefail", "-c", select[1]], {
-            env: {
-                ...process.env,
-                PATH: `${workspace.path}:${process.env.PATH}`,
-                CURRENT_PR: JSON.stringify({
-                    state: "open",
-                    head: { sha: head, repo: { full_name: repository } },
-                    labels: liveLabels.map((name) => ({ name })),
-                }),
-                EXPECTED_HEAD: head,
-                PR_NUMBER: "55",
-                GITHUB_REPOSITORY: "Dusk-Studio/dsp",
-                GITHUB_OUTPUT: output,
-            },
-            encoding: "utf8",
-        });
-        assert.equal(result.status, 0, result.stderr);
-        assert.equal(readFileSync(output, "utf8"), `lane=${lane}\n`);
-    }
-});
-
-await test("jobs that read live PR labels declare pull-requests read", () => {
-    const jobs = (workflow) => {
-        const source = readFileSync(
-            new URL(`../.github/workflows/${workflow}.yml`, import.meta.url),
-            "utf8",
-        );
-        return Object.fromEntries(
-            [...source.matchAll(/^ {4}([\w-]+):\n((?:^ {8}.*\n|^\n)*)/gmu)].map(
-                ([, name, job]) => [name, job],
-            ),
-        );
-    };
-    const staticChecks = Object.entries(jobs("reusable-ci")).filter(([, job]) =>
-        /^ {12}- [&*]confirm-static-lane$/mu.test(job),
-    );
-    assert.deepEqual(
-        staticChecks.map(([name]) => name),
-        ["gate", "browser"],
-    );
-
-    const caller = jobs("ci");
-    for (const [name, job] of [
-        ...staticChecks,
-        ["Read PR lane (lane)", caller.lane],
-        ["caller ci", caller.ci],
-    ]) {
-        const permissions = job?.match(/^ {8}permissions:\n((?:^ {12}.*\n)*)/mu);
-        assert.match(
-            permissions?.[1] ?? "",
-            /^ {12}pull-requests: read$/mu,
-            name,
-        );
-    }
-});
-
-await test("fork and static PRs select jobs without Turbo cache OIDC", () => {
+await test("fork PRs select jobs without Turbo cache OIDC", () => {
     const workflow = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -163,7 +58,7 @@ await test("fork and static PRs select jobs without Turbo cache OIDC", () => {
             new RegExp(`^    ${name}:\n(?:^ {8}.*\n|^\n)*`, "m"),
         )?.[0] ?? "";
     const policy =
-        /\(inputs\.turbo-remote-cache && \(github\.event_name == 'push' \|\| github\.event_name == 'schedule' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository && !\(inputs\.pr-ci-lane == 'static'/u;
+        /\(inputs\.turbo-remote-cache && \(github\.event_name == 'push' \|\| github\.event_name == 'schedule' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u;
     assert.doesNotMatch(workflow, /^ {4}cache-mode:/mu);
     assert.match(
         job("gate"),
@@ -706,7 +601,6 @@ if (turbo) {
             GITHUB_EVENT_PATH: "",
             GITHUB_ENV: envFile,
             GITHUB_WORKSPACE: cwd,
-            CI_STATIC_ONLY: "",
             CI_UNIT_SHARDED: "",
             CI_TREE_PROOF_REQUESTED: "",
             DSP_CI_TEST_STAGE: "gate",
@@ -723,7 +617,7 @@ if (turbo) {
     assert.equal(readFileSync(envFile, "utf8"), "");
 });
 
-await test("DSP uses hosted ARM, product examples use Blacksmith, and reusable jobs use the input", () => {
+await test("DSP uses hosted ARM and reusable jobs use the input", () => {
     const read = (file) =>
         readFileSync(
             new URL(`../.github/workflows/${file}.yml`, import.meta.url),
@@ -733,26 +627,12 @@ await test("DSP uses hosted ARM, product examples use Blacksmith, and reusable j
         [...workflow.matchAll(/^ *runs-on: (.*)$/gmu)].map(
             ([, runner]) => runner,
         );
-    for (const workflow of ["reusable-ci", "submit-mimir", "cancel-static-ci"]) {
+    for (const workflow of ["reusable-ci", "submit-mimir"]) {
         const labels = runners(read(workflow));
         assert.ok(labels.length);
         for (const label of labels) assert.equal(label, "${{ inputs.runner }}");
     }
-    const caller = read("ci");
-    const runner = "ubuntu-24.04-arm";
-    assert.deepEqual(
-        [...caller.matchAll(/^ *runner: (.*)$/gmu)].map(([, label]) => label),
-        [runner, runner],
-    );
-    assert.deepEqual(runners(caller), [runner]);
-    assert.deepEqual(runners(read("ci-label")), [runner]);
-    const docs = readFileSync(new URL("../AGENTS.md", import.meta.url), "utf8");
-    const productRunner = "blacksmith-4vcpu-ubuntu-2404-arm";
-    assert.deepEqual(runners(docs), [productRunner]);
-    assert.deepEqual(
-        [...docs.matchAll(/^ *runner: (.*)$/gmu)].map(([, label]) => label),
-        [productRunner, productRunner, productRunner],
-    );
+    assert.match(read("ci"), /runner: ubuntu-24.04-arm/u);
 });
 
 await test("the split submission validates its trusted source before fetching credentials", () => {
@@ -786,163 +666,8 @@ await test("the split submission validates its trusted source before fetching cr
     }
 });
 
-await test("static gate and browser hold a withdrawn lane for cancellation", () => {
-    const workflow = readFileSync(
-        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
-        "utf8",
-    );
-    const browser =
-        workflow.match(/^    browser:\n(?:^ {8}.*\n|^\n)*/m)?.[0] ?? "";
-    assert.match(browser, /^ {12}- \*confirm-static-lane$/m);
-    const step =
-        workflow.match(/^ {12}- &confirm-static-lane\n(?:^ {14}.*\n)+/m)?.[0] ??
-        "";
-    const script = step.split("run: |\n")[1];
-    assert.ok(script, "gate owns the live-label check");
-
-    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-label-"));
-    writeFileSync(
-        join(workspace.path, "curl"),
-        '#!/bin/sh\nprintf "%s\\n" "$CURRENT_PR"\n',
-        { mode: 0o755 },
-    );
-    writeFileSync(
-        join(workspace.path, "sleep"),
-        '#!/bin/sh\nkill -TERM "$PPID"\n',
-        { mode: 0o755 },
-    );
-    const head = "a".repeat(40);
-    for (const [payload, guard, expected] of [
-        [
-            {
-                state: "open",
-                head: { sha: head },
-                labels: [{ name: "risk:low" }],
-            },
-            "true",
-            0,
-        ],
-        [{ state: "open", head: { sha: head }, labels: [] }, "true", "SIGTERM"],
-        [{ state: "open", head: { sha: head }, labels: [] }, "false", 1],
-        [
-            {
-                state: "open",
-                head: { sha: "b".repeat(40) },
-                labels: [{ name: "risk:low" }],
-            },
-            "true",
-            1,
-        ],
-    ]) {
-        const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
-            env: {
-                ...process.env,
-                PATH: `${workspace.path}:${process.env.PATH}`,
-                CURRENT_PR: JSON.stringify(payload),
-                PR_NUMBER: "36",
-                EXPECTED_HEAD: head,
-                DSP_CI_STATIC_CANCEL: guard,
-                GITHUB_STEP_SUMMARY: join(workspace.path, "summary.md"),
-            },
-            encoding: "utf8",
-        });
-        assert.equal(result.signal ?? result.status, expected, result.stderr);
-        if (expected === "SIGTERM") {
-            assert.match(result.stdout, /risk:low was removed.*cancellation/u);
-            assert.doesNotMatch(result.stdout, /::error::/u);
-        }
-    }
-});
-
-await test("the static cancellation job cancels its own run after live label removal", () => {
-    const read = (file) =>
-        readFileSync(
-            new URL(`../.github/workflows/${file}.yml`, import.meta.url),
-            "utf8",
-        );
-    const guard = read("cancel-static-ci");
-    const caller = read("ci");
-    assert.match(caller, /uses: \.\/\.github\/workflows\/cancel-static-ci\.yml/u);
-    assert.match(caller, /pr-ci-cancel-static: true/u);
-    assert.match(guard, /actions: write/u);
-    assert.doesNotMatch(guard, /actions\/checkout/u);
-    const script = guard.split("run: |\n")[1];
-    assert.ok(script);
-
-    using workspace = mkdtempDisposableSync(
-        join(tmpdir(), "dsp-ci-self-cancel-"),
-    );
-    writeFileSync(
-        join(workspace.path, "curl"),
-        `#!/bin/sh
-for url do :; done
-printf '%s\\n' "$url" >> "$REQUESTS"
-case "$url" in
-    */attempts/2/jobs?*) printf '%s\\n' "$JOBS" ;;
-    */pulls/55) printf '%s\\n' "$CURRENT_PR" ;;
-    */actions/runs/123/cancel)
-        case " $* " in
-            *" --request POST "*) printf 202 ;;
-            *) exit 98 ;;
-        esac ;;
-    *) exit 99 ;;
-esac
-`,
-        { mode: 0o755 },
-    );
-    const head = "a".repeat(40);
-    const repo = "Dusk-Studio/dsp";
-    for (const [gate, browser, cancelled] of [
-        ["pending", "success", true],
-        ["success", "skipped", false],
-        ["failure", "pending", false],
-    ]) {
-        const requests = join(workspace.path, "requests");
-        writeFileSync(requests, "");
-        const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
-            env: {
-                ...process.env,
-                PATH: `${workspace.path}:${process.env.PATH}`,
-                REQUESTS: requests,
-                JOBS: JSON.stringify({
-                    jobs: [
-                        ["gate", gate],
-                        ["browser", browser],
-                    ].map(([job, conclusion]) => ({
-                        name: `ci / ${job}`,
-                        status:
-                            conclusion === "pending"
-                                ? "in_progress"
-                                : "completed",
-                        conclusion,
-                    })),
-                }),
-                CURRENT_PR: JSON.stringify({
-                    state: "open",
-                    head: { sha: head, repo: { full_name: repo } },
-                    labels: [],
-                }),
-                EXPECTED_HEAD: head,
-                PR_NUMBER: "55",
-                GITHUB_API_URL: "https://api.example.test",
-                GITHUB_REPOSITORY: repo,
-                GITHUB_RUN_ID: "123",
-                GITHUB_RUN_ATTEMPT: "2",
-            },
-            encoding: "utf8",
-            timeout: 5000,
-        });
-        assert.equal(result.status, 0, result.stderr);
-        assert.equal(
-            readFileSync(requests, "utf8").includes("/actions/runs/123/cancel"),
-            cancelled,
-        );
-        if (cancelled) assert.match(result.stdout, /risk:low was removed/u);
-    }
-});
-
-await test("a Markdown-only static PR runs quality and a rejected push runs the full gate", () => {
-    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-static-ci-"));
+await test("a Markdown-only PR skips checks and a rejected push runs the full gate", () => {
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-docs-ci-"));
     const cwd = workspace.path;
     const git = (...args) =>
         execFileSync("git", args, {
@@ -989,13 +714,12 @@ await test("a Markdown-only static PR runs quality and a rejected push runs the 
             PATH: `${cwd}:${process.env.PATH}`,
             GITHUB_ACTIONS: "false",
             GITHUB_EVENT_PATH: join(cwd, "event.json"),
-            CI_STATIC_ONLY: "1",
             CI_UNIT_SHARDED: "",
         },
         encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(readFileSync(join(cwd, "calls"), "utf8"), "install\nquality\n");
+    assert.equal(result.stdout.includes("No code changes"), true);
 
     writeFileSync(join(cwd, "calls"), "");
     writeFileSync(join(cwd, "event.json"), JSON.stringify({ before: base }));
@@ -1006,7 +730,6 @@ await test("a Markdown-only static PR runs quality and a rejected push runs the 
             PATH: `${cwd}:${process.env.PATH}`,
             GITHUB_ACTIONS: "false",
             GITHUB_EVENT_PATH: join(cwd, "event.json"),
-            CI_STATIC_ONLY: "",
             CI_UNIT_SHARDED: "",
             CI_TREE_PROOF: "rejected",
         },
@@ -1107,7 +830,6 @@ esac
             GITHUB_ACTIONS: "false",
             GITHUB_EVENT_PATH: "",
             CI_UNIT_SHARDED: "",
-            CI_STATIC_ONLY: "",
             MIMIR_API_KEY: "",
         },
         encoding: "utf8",
@@ -1445,7 +1167,7 @@ await test("a rerun submits the replacement gate archive and uses the original a
     );
 });
 
-await test("a whole full-to-static rerun submits only current producers", async () => {
+await test("a partial rerun submits only current producers", async () => {
     const { summary, jobAttempts, downloads } = await runGate(0, {
         fullToStatic: true,
     });

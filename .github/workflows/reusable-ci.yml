@@ -53,13 +53,6 @@ on:
                 description: Infisical ci-cache machine identity UUID
                 type: string
                 default: 829ecdbe-ad0d-488c-8ebc-dfdd09c47fc5
-            pr-ci-lane:
-                description: Live PR lane from the caller (full or static)
-                type: string
-            pr-ci-cancel-static:
-                description: Hold a withdrawn static lane for the caller's cancellation job
-                type: boolean
-                default: false
             db-selection:
                 description: Caller plan. Set to empty only when there are no database test tasks
                 type: string
@@ -168,8 +161,8 @@ jobs:
 
     gate:
         needs: tree-proof
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards == 1 && 'gate (uncached job)' || 'gate' }}
-        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (!(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) || inputs.unit-shards != 1) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 && 'gate (uncached job)' || 'gate' }}
+        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (!(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) || inputs.unit-shards != 1) }}
         permissions:
             contents: read
             pull-requests: read
@@ -180,11 +173,10 @@ jobs:
         # These test jobs only run when tree-proof reuse did not complete.
         env: &gate-env
             CI_TREE_PROOF: &tree-proof-fallback ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'push' && 'rejected' || '' }}
-            CI_STATIC_ONLY: ${{ github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low'))) && '1' || '' }}
             CI_UNIT_SHARDED: ${{ inputs.unit-shards > 1 && '1' || '' }}
         services: &test-services
             postgres:
-                image: ${{ inputs.postgres && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && (inputs.postgres-image || 'postgres:18') || '' }}
+                image: ${{ inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
                 env: &postgres-env
                     POSTGRES_USER: ci
                     POSTGRES_PASSWORD: ci-local-only
@@ -197,7 +189,7 @@ jobs:
                     --health-timeout 5s
                     --health-retries 15
             redis:
-                image: ${{ inputs.postgres && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && 'redis:7' || '' }}
+                image: ${{ inputs.postgres && 'redis:7' || '' }}
                 ports: &redis-ports
                     - 127.0.0.1:6379:6379
                 options: &redis-health >-
@@ -372,7 +364,7 @@ jobs:
                   fi
                   exec pnpm "ci:$DSP_CI_TEST_STAGE"
             - run: pnpm ci:db
-              if: ${{ !cancelled() && inputs.tool-mode && !endsWith(github.job, '-cache') && env.CI_STATIC_ONLY != '1' && steps.install-tool-dependencies.outcome == 'success' }}
+              if: ${{ !cancelled() && inputs.tool-mode && !endsWith(github.job, '-cache') && steps.install-tool-dependencies.outcome == 'success' }}
             - &prepare-mimir-results
               name: Select Mimir handoff files
               id: mimir-handoff
@@ -408,50 +400,11 @@ jobs:
                   if [[ ! -d "$store" ]]; then
                       echo 'DSP_CI_PNPM_STORE_MISSING=true' >> "$GITHUB_ENV"
                   fi
-            - &confirm-static-lane
-              name: Confirm risk-low label and summarize skipped suites
-              if: ${{ success() && !cancelled() && github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low'))) }}
-              shell: bash
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  PR_NUMBER: ${{ github.event.pull_request.number }}
-                  EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
-                  DSP_CI_STATIC_CANCEL: ${{ inputs.pr-ci-cancel-static }}
-              run: |
-                  deadline=0
-                  while true; do
-                      pr=$(curl --fail --silent --show-error --retry 2 --max-time 15 \
-                          --header "Authorization: Bearer $GH_TOKEN" \
-                          --header "Accept: application/vnd.github+json" \
-                          "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
-                      if ! jq -e --arg head "$EXPECTED_HEAD" '
-                          .state == "open" and .head.sha == $head and (.labels | type == "array")
-                      ' <<< "$pr" >/dev/null; then
-                          echo "::error::Could not confirm risk:low for this PR head."
-                          exit 1
-                      fi
-                      if jq -e 'any(.labels[]; .name == "risk:low")' <<< "$pr" >/dev/null; then
-                          break
-                      fi
-                      if [[ "$DSP_CI_STATIC_CANCEL" != true ]]; then
-                          echo "::error::Could not confirm risk:low for this PR head."
-                          exit 1
-                      fi
-                      if (( deadline == 0 )); then
-                          echo "risk:low was removed. Holding this check for workflow cancellation."
-                          deadline=$((SECONDS + 300))
-                      elif (( SECONDS >= deadline )); then
-                          echo "::error::The static CI cancellation job did not stop this attempt."
-                          exit 1
-                      fi
-                      sleep 5
-                  done
-                  echo 'risk:low: DB, unit and browser shards skipped' >> "$GITHUB_STEP_SUMMARY"
 
     gate-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards == 1 && 'gate' || 'gate (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 && 'gate' || 'gate (cached job)' }}
         needs: tree-proof
-        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards == 1 }}
+        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 }}
         permissions: &cache-permissions
             contents: read
             id-token: write
@@ -465,7 +418,7 @@ jobs:
     plan:
         name: browser plan
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
         permissions: &read-contents
             contents: read
         runs-on: ${{ inputs.runner }}
@@ -608,9 +561,9 @@ jobs:
 
     # A matrix emitted before a failed build lets each shard report the build failure.
     browser-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && 'browser-shard (uncached job)' || format('browser-shard ({0})', matrix.shard) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser-shard (uncached job)' || format('browser-shard ({0})', matrix.shard) }}
         needs: plan
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *read-contents
         strategy: &browser-strategy
             fail-fast: false
@@ -720,9 +673,9 @@ jobs:
                   path: ci-reports/browser-blob/
 
     browser-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
         needs: plan
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *cache-permissions
         strategy: *browser-strategy
         env: *browser-shard-env
@@ -734,7 +687,7 @@ jobs:
     browser:
         name: browser
         needs: [tree-proof, plan, browser-shard, browser-shard-cache]
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft || (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
         permissions:
             actions: read
             contents: read
@@ -742,11 +695,11 @@ jobs:
         outputs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
-            DSP_CI_AGGREGATE_ONLY: ${{ ((github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) || (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty')) && 'true' || '' }}
+            DSP_CI_AGGREGATE_ONLY: ${{ ((github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty')) && 'true' || '' }}
             DSP_CI_SHARDS: ${{ needs.plan.outputs.shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: browser-blob
             DSP_CI_TEST_KIND: browser
-            DSP_CI_REPORT_DIR: ${{ !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && 'ci-reports/browser-blob' || '' }}
+            DSP_CI_REPORT_DIR: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && 'ci-reports/browser-blob' || '' }}
             DSP_CI_SHARD_RESULT: ${{ needs.browser-shard-cache.result != 'skipped' && needs.browser-shard-cache.result || needs.browser-shard.result }}
             DSP_CI_FLATTEN_REPORTS: "1"
         runs-on: ${{ inputs.runner }}
@@ -862,12 +815,11 @@ jobs:
                   done
                   echo "commit=$tested_commit" >> "$GITHUB_OUTPUT"
             - *check-pnpm-store
-            - *confirm-static-lane
 
     unit-plan:
         name: unit plan
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && inputs.unit-shards != 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.unit-shards != 1 }}
         permissions: *read-contents
         runs-on: ${{ inputs.runner }}
         env:
@@ -878,9 +830,9 @@ jobs:
             - *plan-shards
 
     unit-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
         needs: unit-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards > 1 }}
         permissions: *read-contents
         strategy: &unit-strategy
             fail-fast: false
@@ -937,9 +889,9 @@ jobs:
                   path: ${{ env.DSP_CI_REPORT_DIR }}/
 
     unit-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
         needs: unit-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.unit-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards > 1 }}
         permissions: *cache-permissions
         strategy: *unit-strategy
         env: *unit-shard-env
@@ -951,7 +903,7 @@ jobs:
     unit:
         name: unit
         needs: [tree-proof, unit-plan, unit-shard, unit-shard-cache]
-        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && inputs.unit-shards != 1 }}
+        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.unit-shards != 1 }}
         permissions: &read-handoffs
             actions: read
             contents: read
@@ -1025,7 +977,7 @@ jobs:
     db-plan:
         name: db plan
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) && inputs.db-shards != 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.db-shards != 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *read-contents
         runs-on: ${{ inputs.runner }}
         env:
@@ -1036,9 +988,9 @@ jobs:
             - *plan-shards
 
     db-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && 'db-shard (uncached job)' || format('db-shard ({0})', matrix.shard) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'db-shard (uncached job)' || format('db-shard ({0})', matrix.shard) }}
         needs: db-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.db-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 }}
         permissions: *read-contents
         strategy: &db-strategy
             fail-fast: false
@@ -1079,9 +1031,9 @@ jobs:
             - *upload-shard-results
 
     db-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && format('db-shard ({0})', matrix.shard) || 'db-shard (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('db-shard ({0})', matrix.shard) || 'db-shard (cached job)' }}
         needs: db-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.db-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 }}
         permissions: *cache-permissions
         strategy: *db-strategy
         env: *db-shard-env
@@ -1094,7 +1046,7 @@ jobs:
         permissions: *read-handoffs
         name: db
         needs: [tree-proof, db-plan, db-shard, db-shard-cache, db-cache]
-        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'pull_request' && (inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))) }}
+        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
         runs-on: ${{ inputs.runner }}
         timeout-minutes: ${{ inputs.db-timeout-minutes }}
         outputs:
@@ -1157,7 +1109,7 @@ jobs:
     db-cache:
         name: db tests with Turbo cache
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low')))))) && inputs.db-shards == 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards == 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *cache-permissions
         outputs:
             tested-commit: ${{ steps.db-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
@@ -1195,7 +1147,6 @@ jobs:
         if: >-
             ${{ !cancelled() && inputs.main-tree-skip && !inputs.tool-mode &&
                 github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-                !(inputs.pr-ci-lane == 'static' || (inputs.pr-ci-lane == '' && contains(github.event.pull_request.labels.*.name, 'risk:low'))) &&
                 (needs.gate-cache.result == 'success' || needs.gate.result == 'success') &&
                 inputs.db-selection != 'empty' && inputs.browser-selection != 'empty' &&
                 needs.db.result == 'success' &&

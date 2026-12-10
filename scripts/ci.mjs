@@ -231,9 +231,7 @@ if (!["gate", "db", "browser", "unit"].includes(job)) {
     throw new Error(`Unknown CI job: ${job}`);
 }
 
-const staticOnly = job === "gate" && process.env.CI_STATIC_ONLY === "1";
 const proofRequested =
-    !staticOnly &&
     process.env.CI_TREE_PROOF_REQUESTED === "1" &&
     Boolean(process.env.GITHUB_OUTPUT);
 const report = reportJobs[job];
@@ -243,7 +241,7 @@ const base =
     process.env.CI_TREE_PROOF === "rejected" ? undefined : comparisonBase();
 const changes = base ? changedPaths(base) : undefined;
 const codeChanges = changes?.filter((path) => !path.endsWith(".md"));
-if (!staticOnly && codeChanges?.length === 0) {
+if (codeChanges?.length === 0) {
     if (report) writeShardResult(report, shard, "skipped\nMarkdown-only changes");
     console.log(
         "No code changes. Skipping CI dependency installation and checks.",
@@ -351,7 +349,7 @@ if (job === "browser") {
         ) {
             throw new Error("DSP requires the disposable CI Postgres service");
         }
-        if (!staticOnly) {
+        {
             const databaseStatus = run(
                 "createdb",
                 "--maintenance-db",
@@ -384,10 +382,7 @@ if (job === "browser") {
                     result.checkRuns.length > 0;
             }
         }
-        if (
-            !staticOnly &&
-            (job === "unit" || process.env.CI_UNIT_SHARDED !== "1")
-        ) {
+        if (job === "unit" || process.env.CI_UNIT_SHARDED !== "1") {
             testStage("test:unit", [
                 "--continue=always",
                 "--filter=!@dusk/test-reporters",
