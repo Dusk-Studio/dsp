@@ -9,5 +9,5 @@ Link to these pages from the product's `AGENTS.md` through `packages/dusk-shared
 - [SvelteKit](svelte.md) for route, state and form ownership.
 - [OpenTelemetry](observability.md) for operation outcomes, queue correlation and export.
 - [Testing and evidence](testing.md) for regression proof, refusals and browser handoffs.
-- [Review](review.md) for the review method, server boundaries and [path-bound checks](checks/).
+- [Review](review.md) for risk, review lanes and the merge rule.
 - [Approvability](approvability.md) for changes that need Dusk's decision.
