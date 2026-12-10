@@ -1,0 +1,43 @@
+name: Clean up CI handoffs
+
+on:
+    workflow_call:
+        inputs:
+            runner:
+                description: Ubuntu runner label with GitHub CLI and jq
+                type: string
+                required: true
+            ci-result:
+                description: Result of the completed reusable CI job, including enabled Mimir submission
+                type: string
+                required: true
+
+permissions: {}
+
+jobs:
+    cleanup:
+        name: delete consumed handoffs
+        if: ${{ inputs.ci-result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        permissions:
+            actions: write
+        runs-on: ${{ inputs.runner }}
+        timeout-minutes: 5
+        steps:
+            - name: Delete this run's handoff archives
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  # Finish pagination before deletion changes the artifact listing.
+                  artifacts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+                      jq -r '.artifacts[] |
+                          select(.name | test("^(dsp-browser-build-[1-9][0-9]*|browser-blob-[1-9][0-9]*|dsp-mimir-[1-9][0-9]*-[1-9][0-9]*|(unit|db)-results-[1-9][0-9]*)$")) |
+                          [.id, .name] | @tsv')
+                  deleted=0
+                  while IFS=$'\t' read -r id name; do
+                      [[ -n "$id" ]] || continue
+                      gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+                      printf 'Deleted %s (%s).\n' "$name" "$id"
+                      deleted=$((deleted + 1))
+                  done <<< "$artifacts"
+                  printf 'Deleted %s consumed CI handoff artifacts. Cross-run tree proofs are retained.\n' "$deleted" >> "$GITHUB_STEP_SUMMARY"
