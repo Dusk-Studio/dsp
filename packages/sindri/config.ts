@@ -59,6 +59,7 @@ export type QualityConfig = typeof qualityConfigSchema.Type;
 export interface Diagnostic {
     tool: string;
     rule: string;
+    severity?: "warning" | "error";
     file: string;
     line: number;
     column?: number;

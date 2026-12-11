@@ -10,7 +10,7 @@ shift 6
 declare -a held_descriptors=()
 cleanup() {
     local pid
-    for pid in $(jobs -pr); do kill "$pid" 2>/dev/null || :; done
+    while IFS= read -r pid; do kill "$pid" 2>/dev/null || :; done < <(jobs -pr)
     wait 2>/dev/null || :
 }
 trap 'cleanup; trap - INT; kill -s INT "$$"' INT
@@ -19,9 +19,8 @@ trap 'cleanup; trap - HUP; kill -s HUP "$$"' HUP
 printf -v command '%q ' "$@"
 acquire() {
     local directory=$1 count=$2 pool=$3
-    local i j fd other info winner slot=''
+    local i j fd other info slot='' read_fd write_fd
     local -a descriptors=()
-    local -A candidates=()
     mkdir -p -- "$directory"
     for ((i=0; i<count; i++)); do
         exec {fd}<>"$directory/slot-$i"
@@ -30,6 +29,15 @@ acquire() {
     done
     if [[ -z "$slot" ]]; then
         printf 'dsp-heavy: waiting for %s\n' "$pool" >&2
+        coproc SLOT_NOTIFY {
+            for other in "${held_descriptors[@]}" "${descriptors[@]}"; do
+                exec {other}>&-
+            done
+            exec cat
+        }
+        read_fd=${SLOT_NOTIFY[0]}
+        write_fd=${SLOT_NOTIFY[1]}
+        exec 9>&"$write_fd"
         for ((i=0; i<count; i++)); do
             info=''
             IFS= read -r info < "$directory/slot-$i" || :
@@ -43,17 +51,24 @@ acquire() {
                         exec {other}>&-
                     fi
                 done
-                exec flock -x "${descriptors[$i]}"
+                flock -x "${descriptors[$i]}" &
+                lock_pid=$!
+                trap 'kill "$lock_pid" 2>/dev/null || :; wait "$lock_pid" 2>/dev/null || :; exit' TERM INT HUP
+                if wait "$lock_pid"; then
+                    printf '%s\n' "$i" >&9
+                else
+                    printf 'error\n' >&9
+                fi
             ) &
-            candidates[$!]=$i
         done
-        winner=''
-        if ! wait -n -p winner; then
+        if ! IFS= read -r slot <&"$read_fd" || [[ "$slot" == error ]]; then
             printf 'dsp-heavy: flock failed while waiting for %s\n' "$pool" >&2
             cleanup
             exit 2
         fi
-        slot=${candidates[$winner]}
+        exec 9>&-
+        exec {write_fd}>&-
+        exec {read_fd}<&-
         cleanup
     fi
     for ((i=0; i<${#descriptors[@]}; i++)); do

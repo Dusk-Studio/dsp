@@ -216,6 +216,7 @@ const sindriReport = {
         {
             tool: "typecheck",
             rule: "TS2322",
+            severity: "warning",
             file: "src/shop/item.ts",
             line: 4,
             column: 7,

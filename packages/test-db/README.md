@@ -46,7 +46,7 @@ At teardown, test-db logs clone and drop counts and elapsed milliseconds per dat
 
 ## Restore between tests
 
-`resetTestDb(database: WorkerDatabase)` drops the worker copy and recreates it from its migrated template with `STRATEGY file_copy`. Rows, schema changes and sequence values return to the template state. Only a worker descriptor with a matching URL, worker name and database comment can be restored. `TestTargetError` rejects other targets.
+`resetTestDb(database: WorkerDatabase)` drops the worker copy and recreates it from its migrated template with `STRATEGY file_copy`. Rows, schema changes and sequence values return to the template state. Only a worker descriptor with a matching URL, worker name and database comment can be restored. `TestTargetError` rejects other targets. The restore guard refuses identified sessions immediately. It rechecks identity-less exit witnesses for up to two seconds while connections remain disabled, and refuses the restore if any witness remains.
 
 Close all test clients before restoring. A connected session fails with `TestDatabaseLeakError`, which names each PID, state and age without SQL or parameters. Restore refuses new connections while checking, never terminates sessions and never retries a leak. This catches idle pools as well as open transactions. The previous database remains available after a leak failure so its owner can close it.
 
