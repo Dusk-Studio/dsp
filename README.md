@@ -64,3 +64,9 @@ Run the local test commands from the repository root with Heimdall. `heim env ru
 - `TEST_DB_LANE`: optional. Set a distinct value for each concurrent run that shares the template.
 
 Keep credentials out of tracked files.
+
+## Reusable CI browser plans
+
+Set `browser-plan-command` to a Bash command that discovers cases and writes the shard lists under `DSP_BROWSER_PLAN_DIR`. `CI_BROWSER_SHARD_COUNT` gives the number of shards. The plan job installs dependencies and caches that directory for this run and attempt. Each shard restores it, verifies the checkout commit and receives its absolute path in `DSP_BROWSER_PLAN_DIR`. The caller defines the list format, selects its own list using `CI_BROWSER_SHARD`, and starts the apps those cases require. A missing cache or mismatched checkout fails the shard.
+
+Disposable CI Postgres uses a tmpfs data directory and disables `fsync`, `synchronous_commit` and `full_page_writes`. These settings are for test services only.
