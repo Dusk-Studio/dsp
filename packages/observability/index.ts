@@ -27,6 +27,7 @@ export {
     flushTelemetry,
     ObservabilityLive,
     safeConsoleLogger,
+    safeLogFormat,
     type ObservabilityConfig,
     type ObservabilityResource,
     type SignalEndpoint,

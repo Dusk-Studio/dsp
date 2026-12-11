@@ -47,7 +47,9 @@ function redactUnknown(
     depth = 0,
 ): unknown {
     if (typeof value === "string") return redactString(policy, value);
-    if (depth > 8 || value === null || typeof value !== "object") return value;
+    if (value === null || typeof value !== "object") return value;
+    // Past the depth bound nothing is walked, so nothing unredacted may leave.
+    if (depth > 8) return REDACTED;
     if (Array.isArray(value))
         return value
             .slice(0, policy.maxAttributes)
@@ -63,12 +65,15 @@ function redactUnknown(
     return projected;
 }
 
-/** A JSON console logger whose lines pass the same redaction as OTLP signals. */
-export const safeConsoleLogger = (policy: RedactionPolicy) =>
+/** One JSON line per log entry, after the redaction policy. */
+export const safeLogFormat = (policy: RedactionPolicy) =>
     Logger.formatStructured.pipe(
         Logger.map((entry) => JSON.stringify(redactUnknown(policy, entry))),
-        Logger.withConsoleLog,
     );
+
+/** A JSON console logger whose lines pass the same redaction as OTLP signals. */
+export const safeConsoleLogger = (policy: RedactionPolicy) =>
+    Logger.withConsoleLog(safeLogFormat(policy));
 
 /**
  * One scoped export graph per process: separate trace, metric and log layers
