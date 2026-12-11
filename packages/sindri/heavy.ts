@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { execve } from "node:process";
 import { fileURLToPath } from "node:url";
 
-// Blocking flock children share the wrapper's descriptors so wait -n can select
+// Blocking flock children share the wrapper's descriptors so the notification pipe can select
 // whichever slot frees first. The command never inherits the winning descriptor.
 export function enterHeavySlot(command: string[]): void {
     if (process.env.DSP_HEAVY_ACTIVE === "1") return;

@@ -100,6 +100,9 @@ export const sindriResults = Schema.Union([
                 checkKey: optionalCheckKey,
                 tool: text,
                 rule: text,
+                severity: Schema.optionalKey(
+                    Schema.Literals(["warning", "error"]),
+                ),
                 file: relativePath,
                 line: positiveCount,
                 column: Schema.optionalKey(positiveCount),

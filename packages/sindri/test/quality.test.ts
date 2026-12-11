@@ -663,3 +663,38 @@ test.each([
         ],
     });
 });
+
+test.each([
+    ["warn", "warning", 0],
+    ["error", "error", 1],
+])("reports an oxlint %s at its configured severity", (level, severity, code) => {
+    const repo = fixture(
+        {},
+        {
+            ".prettierignore": "**/*\n",
+            ".oxlintrc.json": JSON.stringify({
+                jsPlugins: [
+                    {
+                        name: "dusk",
+                        specifier: fileURLToPath(
+                            new URL("../oxlint-plugin/index.ts", import.meta.url),
+                        ),
+                    },
+                ],
+                rules: { "dusk/no-global-process-runtime": level },
+            }),
+            "example.ts": "Effect.runPromise(program);\n",
+        },
+    );
+    const result = repo.run("--json");
+    expect(result.code).toBe(code);
+    expect(JSON.parse(result.output).diagnostics).toEqual(
+        expect.arrayContaining([
+            expect.objectContaining({
+                tool: "oxlint",
+                severity,
+                rule: "dusk/no-global-process-runtime",
+            }),
+        ]),
+    );
+});

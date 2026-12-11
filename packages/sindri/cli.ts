@@ -67,7 +67,7 @@ function printReport(report: Effect.Success<ReturnType<typeof runQuality>>) {
                 ? `${item.line}`
                 : `${item.line}:${item.column}`;
         console.log(
-            `${item.file}:${position} [${item.tool}/${item.rule}] ${item.message}`,
+            `${item.file}:${position} [${item.tool}/${item.rule}] ${item.severity === "warning" ? "warning: " : ""}${item.message}`,
         );
         if (item.importChain) console.log(`  ${item.importChain.join(" -> ")}`);
     }
@@ -78,7 +78,7 @@ function printReport(report: Effect.Success<ReturnType<typeof runQuality>>) {
     for (const { tool, message } of report.toolFailures)
         console.error(`Tool failure [${tool}] ${message}`);
     console.log(
-        `${report.diagnostics.length + report.commandViolations.length} violations, ${report.toolFailures.length} tool failures`,
+        `${report.diagnostics.filter((item) => item.severity !== "warning").length + report.commandViolations.length} violations, ${report.diagnostics.filter((item) => item.severity === "warning").length} warnings, ${report.toolFailures.length} tool failures`,
     );
     console.log(`Ran: ${report.checks.join(", ")}`);
 }
@@ -130,7 +130,7 @@ const main = Effect.fnUntraced(function* (args: string[]) {
         if (json) console.log(JSON.stringify(result));
 
         if ("error" in result || result.toolFailures.length > 0) return 2;
-        return result.diagnostics.length > 0 ||
+        return result.diagnostics.some((item) => item.severity !== "warning") ||
             result.commandViolations.length > 0
             ? 1
             : 0;

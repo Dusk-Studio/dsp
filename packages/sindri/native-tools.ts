@@ -90,6 +90,7 @@ const lintReport = Schema.Struct({
     diagnostics: Schema.Array(
         Schema.Struct({
             code: optional(Schema.String),
+            severity: optional(Schema.Literals(["warning", "error"])),
             filename: Schema.String,
             message: Schema.String,
             labels: optional(
@@ -154,6 +155,7 @@ export const lintFiles = Effect.fnUntraced(function* (
     return report.diagnostics.map(
         (item): Diagnostic => ({
             tool: "oxlint",
+            severity: item.severity ?? "error",
             rule: (item.code ?? "parse").replace(/^([^()]+)\((.+)\)$/, "$1/$2"),
             file: relativeFilename(root, item.filename),
             line: item.labels?.[0]?.span?.line ?? 1,
