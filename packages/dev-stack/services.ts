@@ -87,7 +87,7 @@ export async function startServices(directory: string) {
     ]);
     await appendFile(
         join(postgresDirectory, "postgresql.conf"),
-        `\nlisten_addresses = '127.0.0.1'\nport = ${postgresPort}\nunix_socket_directories = '${directory.replaceAll("'", "''")}'\n`,
+        `\nfsync = off\nsynchronous_commit = off\nfull_page_writes = off\nlisten_addresses = '127.0.0.1'\nport = ${postgresPort}\nunix_socket_directories = '${directory.replaceAll("'", "''")}'\n`,
     );
     await writeFile(
         redisConfig,

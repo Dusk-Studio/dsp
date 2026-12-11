@@ -49,19 +49,6 @@ export function isWorkerDatabaseName(database: string) {
     return /^[a-zA-Z_][a-zA-Z0-9_]*_[a-zA-Z0-9_]+_w[1-9]\d*$/.test(database);
 }
 
-export const isWorkerDatabase = Effect.fnUntraced(function* (
-    db: TestPostgres,
-    database: string,
-) {
-    if (!isWorkerDatabaseName(database)) return false;
-    const { rows } = yield* db.query<{ worker: boolean }>(
-        `SELECT shobj_description(oid, 'pg_database') = $2 AS worker
-           FROM pg_database WHERE datname = $1 AND datname = current_database()`,
-        [database, workerCopyComment],
-    );
-    return rows[0]?.worker === true;
-});
-
 function quoteRole(role: string): string {
     return `"${role.replaceAll('"', '""')}"`;
 }
@@ -398,7 +385,7 @@ export const createWorkerCopy = Effect.fnUntraced(function* (
     const copy = quoteIdentifier(name);
     const owner = quoteRole(access.owner);
     yield* db.query(
-        `CREATE DATABASE ${copy} OWNER ${owner} TEMPLATE ${quoteIdentifier(source)} ALLOW_CONNECTIONS true`,
+        `CREATE DATABASE ${copy} OWNER ${owner} TEMPLATE ${quoteIdentifier(source)} STRATEGY file_copy ALLOW_CONNECTIONS true`,
     );
     yield* Effect.gen(function* () {
         yield* db.query(

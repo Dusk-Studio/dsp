@@ -12,7 +12,6 @@
         "pg": "catalog:"
     },
     "devDependencies": {
-        "@dusk/test-db": "workspace:*",
         "@types/pg": "catalog:",
         "@typescript/native": "catalog:",
         "drizzle-orm": "catalog:",

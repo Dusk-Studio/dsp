@@ -1,6 +1,9 @@
 {
     "name": "@dusk/test-db",
     "private": true,
+    "bin": {
+        "dsp-tune-postgres": "./tune-cli.ts"
+    },
     "type": "module",
     "exports": {
         "./dev": "./dev.ts",
@@ -8,7 +11,8 @@
         "./vitest": "./vitest.ts",
         "./global-setup": "./global-setup.ts",
         "./setup": "./setup.ts",
-        "./worker": "./worker.ts"
+        "./worker": "./worker.ts",
+        "./sql": "./sql.ts"
     },
     "scripts": {
         "check": "tsc --noEmit",
@@ -16,10 +20,12 @@
         "test:db": "NODE_ENV=test vitest run --config vitest.db.config.ts"
     },
     "dependencies": {
+        "@dusk/drizzle-effect": "workspace:*",
         "effect": "catalog:",
         "pg": "catalog:"
     },
     "devDependencies": {
+        "@effect/vitest": "catalog:",
         "@types/pg": "catalog:",
         "@typescript/native": "catalog:",
         "vite": "catalog:",

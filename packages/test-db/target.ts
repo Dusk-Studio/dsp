@@ -60,19 +60,12 @@ export const parseRedisTarget = Effect.fnUntraced(function* (
     return { url, username, password, index };
 });
 
-export const planTestTarget = Effect.fnUntraced(function* (
-    input: TestTargetInput,
+/** Validate before opening a maintenance connection; never print the supplied URL. */
+export const assertLoopbackPostgresUrl = Effect.fnUntraced(function* (
+    value: ConnectionUrl,
 ) {
-    if (input.nodeEnv !== "test")
-        return yield* new TestTargetError({
-            message: "Database tests require NODE_ENV=test",
-        });
-    if (input.url === undefined || input.url === "")
-        return yield* new TestTargetError({
-            message: "TEST_DATABASE_URL is required",
-        });
     const { url } = yield* parseUrl(
-        input.url,
+        value,
         "TEST_DATABASE_URL must be a valid PostgreSQL URL with valid credentials",
     );
     if (
@@ -85,6 +78,22 @@ export const planTestTarget = Effect.fnUntraced(function* (
             message:
                 "TEST_DATABASE_URL requires a loopback PostgreSQL URL with an empty query and fragment",
         });
+    url.port ||= "5432";
+    return url;
+});
+
+export const planTestTarget = Effect.fnUntraced(function* (
+    input: TestTargetInput,
+) {
+    if (input.nodeEnv !== "test")
+        return yield* new TestTargetError({
+            message: "Database tests require NODE_ENV=test",
+        });
+    if (input.url === undefined || input.url === "")
+        return yield* new TestTargetError({
+            message: "TEST_DATABASE_URL is required",
+        });
+    const url = yield* assertLoopbackPostgresUrl(input.url);
     const database = yield* Effect.try({
         try: () => decodeURIComponent(url.pathname.slice(1)),
         catch: () =>

@@ -50,6 +50,7 @@ export const openPostgres = Effect.fnUntraced(function* (url: string) {
     );
     yield* postgres("PostgreSQL connect", () => client.connect());
     return {
+        url,
         query<Row extends QueryResultRow>(sql: string, params?: unknown[]) {
             return postgres("PostgreSQL query", () =>
                 client.query<Row>(sql, params),

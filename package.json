@@ -19,6 +19,7 @@
     "devDependencies": {
         "@dusk/sindri": "workspace:*",
         "@dusk/test-artifacts": "workspace:*",
+        "@dusk/test-db": "workspace:*",
         "@dusk/test-reporters": "workspace:*",
         "@effect/platform-node": "catalog:",
         "@types/node": "catalog:",
