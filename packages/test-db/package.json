@@ -3,6 +3,7 @@
     "private": true,
     "type": "module",
     "exports": {
+        "./dev": "./dev.ts",
         ".": "./index.ts",
         "./vitest": "./vitest.ts",
         "./global-setup": "./global-setup.ts",
