@@ -1,4 +1,5 @@
 {
+    "ignoreBinaries": ["flock", "pg_ctl"],
     "workspaces": {
         ".": {
             "entry": [

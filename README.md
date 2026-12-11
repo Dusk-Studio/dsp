@@ -4,6 +4,7 @@ Shared database, quality and test packages for Dusk's products. Packages ship Ty
 
 | Package                                                     | Use it for                                                                                                                     |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| [`@dusk/dev-stack`](packages/dev-stack/README.md)           | Isolated local worktree processes, ports, seeded database clones and generated sign-in state                                   |
 | [`@dusk/drizzle-effect`](packages/drizzle-effect/README.md) | Drizzle and raw SQL on the same Effect PostgreSQL transaction                                                                  |
 | [`@dusk/sindri`](packages/sindri/README.md)                 | `sindri quality`: the product's own oxfmt, oxlint and Knip, import-graph checks and product commands                           |
 | [`@dusk/test-artifacts`](packages/test-artifacts/README.md) | The `mimir.json` schema and the `.reports/` folder contract                                                                    |

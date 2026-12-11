@@ -1,0 +1,26 @@
+{
+    "name": "@dusk/dev-stack",
+    "private": true,
+    "bin": {
+        "dsp-dev": "./cli.ts"
+    },
+    "type": "module",
+    "exports": {
+        ".": "./index.ts"
+    },
+    "scripts": {
+        "check": "tsc --noEmit",
+        "test:db": "vitest run --config vitest.db.config.ts"
+    },
+    "dependencies": {
+        "@dusk/test-db": "workspace:*",
+        "effect": "catalog:",
+        "pg": "catalog:"
+    },
+    "devDependencies": {
+        "@types/pg": "catalog:",
+        "@typescript/native": "catalog:",
+        "vite": "catalog:",
+        "vitest": "catalog:"
+    }
+}

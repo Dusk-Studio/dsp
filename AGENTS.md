@@ -59,6 +59,7 @@ never inherit the locks. Both slots free when the command exits or the wrapper d
 
 | Topic                                                                  | Read first                                              |
 | ---------------------------------------------------------------------- | ------------------------------------------------------- |
+| Isolated local worktree dev stacks, generated login state              | [Dev stacks](packages/dev-stack/README.md)              |
 | Mounting DSP in a product, commands, test environment                  | [README](README.md)                                     |
 | `sindri quality`, import-graph checks, counted exceptions              | [Sindri](packages/sindri/README.md)                     |
 | `mimir.json`, the `.reports/` folder contract                          | [Test artifacts](packages/test-artifacts/README.md)     |

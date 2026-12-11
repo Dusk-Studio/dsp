@@ -116,6 +116,10 @@ beforeAll(() =>
 - `redisCommands(url, commands)` runs a batch of commands on one Redis database and closes the connection. It fails with `TestRedisError`.
 - `testResourceCause(cause)` turns an Effect cause into an error for a Promise-based runner hook.
 
+## Dev stack cloning
+
+`@dusk/test-db/dev` is the lower-level database boundary used by `@dusk/dev-stack`. It validates loopback PostgreSQL and explicit `*_dev_*` database names independently of the test target API. `devDatabase` holds a lane lock, prepares a content-addressed template under the same template lock as tests, and clones it through the worker clone implementation. Its scope drops the lane database and keeps the template cache. Dev copies have a distinct database comment and are not test-worker reset targets. `devRedisCapacity` reads the dedicated Redis database capacity. Products use [dev-stack](../dev-stack/README.md), rather than calling these primitives directly.
+
 ## Query counts
 
 `createQueryRecorder()` returns `{ logger, measure }`. Pass `logger` as Drizzle's logger, then yield `measure(operation)` to get `{ value, queries }`. It counts statements only, never SQL or parameters. Nested and concurrent measurements count separately. Counts depend on the driver: node-postgres logs transaction statements, postgres-js may omit BEGIN and SAVEPOINT.

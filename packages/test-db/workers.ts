@@ -393,6 +393,7 @@ export const createWorkerCopy = Effect.fnUntraced(function* (
     source: string,
     name: string,
     access: TemplateAccess,
+    comment: string = workerCopyComment,
 ) {
     const copy = quoteIdentifier(name);
     const owner = quoteRole(access.owner);
@@ -400,7 +401,9 @@ export const createWorkerCopy = Effect.fnUntraced(function* (
         `CREATE DATABASE ${copy} OWNER ${owner} TEMPLATE ${quoteIdentifier(source)} ALLOW_CONNECTIONS true`,
     );
     yield* Effect.gen(function* () {
-        yield* db.query(`COMMENT ON DATABASE ${copy} IS '${workerCopyComment}'`);
+        yield* db.query(
+            `COMMENT ON DATABASE ${copy} IS '${comment.replaceAll("'", "''")}'`,
+        );
         yield* db.query(`REVOKE ALL ON DATABASE ${copy} FROM PUBLIC, ${owner}`);
         for (const grant of access.grants) {
             const grantee =
