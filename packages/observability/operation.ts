@@ -78,6 +78,8 @@ export type CompletionPolicy = {
     readonly metrics?: OperationMetrics | undefined;
     /** Keys children may not set through `annotate`. */
     readonly reservedKeys?: ReadonlyArray<string> | undefined;
+    /** The product's names for the boundary-owned fields. */
+    readonly fields?: CompletionFields | undefined;
 };
 
 export type OperationDescriptor = {
@@ -89,16 +91,28 @@ export type OperationDescriptor = {
     readonly attributes?: Attributes | undefined;
 };
 
-const coreReserved = [
-    "operation.name",
-    "operation.boundary",
-    "operation.outcome",
-    "operation.failure_kind",
-    "operation.error_code",
-    "operation.duration_ms",
-    "flow.id",
-    "summary.rejected_fields",
-];
+/** Attribute names of the fields the boundary owns on every completion. */
+export type CompletionFields = {
+    readonly name: string;
+    readonly boundary: string;
+    readonly outcome: string;
+    readonly failureKind: string;
+    readonly errorCode: string;
+    readonly durationMs: string;
+    readonly flowId: string;
+    readonly rejectedFields: string;
+};
+
+export const defaultCompletionFields: CompletionFields = {
+    name: "operation.name",
+    boundary: "operation.boundary",
+    outcome: "operation.outcome",
+    failureKind: "operation.failure_kind",
+    errorCode: "operation.error_code",
+    durationMs: "operation.duration_ms",
+    flowId: "flow.id",
+    rejectedFields: "summary.rejected_fields",
+};
 
 const boundedLabel = /^[A-Za-z0-9_.:-]{1,64}$/;
 
@@ -111,6 +125,7 @@ export function metricLabel(value: string | undefined): string {
 const makeContext = (
     descriptor: OperationDescriptor,
     reserved: ReadonlySet<string>,
+    fields: CompletionFields,
 ): Effect.Effect<OperationContext["Service"]> =>
     Effect.gen(function* () {
         const fields = yield* Ref.make<Record<string, AttributeValue>>({});
@@ -149,7 +164,7 @@ const makeContext = (
                 const summary = yield* Ref.get(fields);
                 const refusedCount = yield* Ref.get(rejected);
                 return refusedCount > 0
-                    ? { ...summary, "summary.rejected_fields": refusedCount }
+                    ? { ...summary, [fields.rejectedFields]: refusedCount }
                     : summary;
             }),
         });
@@ -170,6 +185,7 @@ function completeOn(
     startedAt: bigint,
     exit: Exit.Exit<unknown, unknown>,
 ) {
+    const fields = policy.fields ?? defaultCompletionFields;
     return Effect.gen(function* () {
         const endedAt = yield* Clock.currentTimeNanos;
         const durationMs = Number(endedAt - startedAt) / 1_000_000;
@@ -179,15 +195,15 @@ function completeOn(
             ...summary,
             ...descriptor.attributes,
             ...completion.attributes,
-            "operation.name": descriptor.name,
-            "operation.boundary": descriptor.boundary,
-            "operation.outcome": completion.outcome,
-            "operation.failure_kind": completion.failureKind,
-            "operation.duration_ms": durationMs,
-            "flow.id": descriptor.flowId,
+            [fields.name]: descriptor.name,
+            [fields.boundary]: descriptor.boundary,
+            [fields.outcome]: completion.outcome,
+            [fields.failureKind]: completion.failureKind,
+            [fields.durationMs]: durationMs,
+            [fields.flowId]: descriptor.flowId,
         };
         if (completion.errorCode !== undefined)
-            attributes["operation.error_code"] = completion.errorCode;
+            attributes[fields.errorCode] = completion.errorCode;
         for (const [key, value] of Object.entries(attributes))
             span.attribute(key, value);
 
@@ -232,14 +248,15 @@ export const observeOperation =
     (descriptor: OperationDescriptor, policy: CompletionPolicy) =>
     <A, E, R>(
         effect: Effect.Effect<A, E, R>,
-    ): Effect.Effect<A, E, Exclude<R, OperationContext>> =>
-        Effect.gen(function* () {
+    ): Effect.Effect<A, E, Exclude<R, OperationContext>> => {
+        const fields = policy.fields ?? defaultCompletionFields;
+        return Effect.gen(function* () {
             const span = yield* Effect.currentSpan.pipe(Effect.orDie);
             const reserved = new Set([
-                ...coreReserved,
+                ...Object.values(fields),
                 ...(policy.reservedKeys ?? []),
             ]);
-            const context = yield* makeContext(descriptor, reserved);
+            const context = yield* makeContext(descriptor, reserved, fields);
             const startedAt = yield* Clock.currentTimeNanos;
             return yield* effect.pipe(
                 Effect.provideService(OperationContext, context),
@@ -257,11 +274,12 @@ export const observeOperation =
         }).pipe(
             Effect.withSpan(descriptor.name, {
                 attributes: {
-                    "operation.boundary": descriptor.boundary,
-                    "flow.id": descriptor.flowId,
+                    [fields.boundary]: descriptor.boundary,
+                    [fields.flowId]: descriptor.flowId,
                 },
             }),
         );
+    };
 
 /** True when the exit ended only through interruption. */
 export function interruptedOnly(exit: Exit.Exit<unknown, unknown>): boolean {
