@@ -11,6 +11,7 @@
     },
     "devDependencies": {
         "@dusk/test-db": "workspace:*",
+        "@effect/vitest": "catalog:",
         "@typescript/native": "catalog:",
         "effect": "catalog:",
         "vite": "catalog:",

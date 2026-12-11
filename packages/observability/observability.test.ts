@@ -1,0 +1,335 @@
+import { assert, describe, it, layer } from "@effect/vitest";
+import { Data, Deferred, Effect, Exit, Fiber, Cause } from "effect";
+
+import {
+    defaultRedactionPolicy,
+    extendRedactionPolicy,
+    interruptedOnly,
+    makeOperationMetrics,
+    observeOperation,
+    OperationContext,
+    redactString,
+    type CompletionPolicy,
+} from "./index.ts";
+import { TelemetryCapture, telemetryCaptureLayer } from "./testing.ts";
+
+class Refused extends Data.TaggedError("Refused")<{ readonly code: string }> {}
+
+const EVENT = "test.operation.completed";
+
+const policy: CompletionPolicy = {
+    event: EVENT,
+    metrics: makeOperationMetrics({
+        duration: "test.operations.duration",
+        completions: "test.operations.completed",
+        failures: "test.operations.failures",
+    }),
+    reservedKeys: ["practice.id"],
+    classify: (exit) => {
+        if (Exit.isSuccess(exit))
+            return { outcome: "success", failureKind: "none" };
+        if (interruptedOnly(exit))
+            return { outcome: "interrupted", failureKind: "interrupted" };
+        const failure = Cause.findErrorOption(exit.cause);
+        return failure._tag === "Some" && failure.value instanceof Refused
+            ? {
+                  outcome: "expected_failure",
+                  failureKind: "expected",
+                  errorCode: failure.value.code,
+              }
+            : { outcome: "defect", failureKind: "defect", errorCode: "DEFECT" };
+    },
+};
+
+const observe = (name: string) =>
+    observeOperation(
+        {
+            name,
+            boundary: "remote",
+            flowId: "flow-1",
+            attributes: { "practice.id": "p1" },
+        },
+        policy,
+    );
+
+const completionsAfter = (event: string) =>
+    Effect.gen(function* () {
+        const capture = yield* TelemetryCapture;
+        yield* capture.flush;
+        return yield* capture.completions(event);
+    });
+
+describe("credential redaction", () => {
+    const canaries = [
+        "Bearer abcdefghijklmnop.qrstuvwx",
+        "postgresql://valhalla:hunter22@db.internal:5432/app",
+        "https://r2.example/obj?X-Amz-Signature=deadbeefcafe&x=1",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N",
+        "re_1234567890abcdefghij",
+    ];
+
+    const secrets = [
+        "abcdefghijklmnop",
+        "hunter22",
+        "deadbeefcafe",
+        "dozjgNryP4J3",
+        "re_1234567890",
+    ];
+    it.each(
+        canaries.map((canary, index) => [canary, secrets[index] ?? ""] as const),
+    )("redacts %s inside free text", (canary, secret) => {
+        assert.notInclude(
+            redactString(defaultRedactionPolicy, `failed: ${canary}`),
+            secret,
+        );
+    });
+
+    layer(telemetryCaptureLayer(), { buildPerTest: true })(
+        "on the wire",
+        (it) => {
+            it.effect(
+                "strips credentials from attributes, failure rendering and log bodies",
+                () =>
+                    Effect.gen(function* () {
+                        yield* Effect.fail(
+                            new Error(
+                                `connect ${canaries[1]} with ${canaries[0]}`,
+                            ),
+                        ).pipe(
+                            Effect.withSpan("adapter.call", {
+                                attributes: {
+                                    "http.request.header.authorization":
+                                        canaries[0],
+                                    "url.full": canaries[2],
+                                    "session.token": "opaque-session-value",
+                                },
+                            }),
+                            Effect.exit,
+                        );
+                        yield* Effect.logError(
+                            `provider rejected ${canaries[3]} ${canaries[4]}`,
+                        );
+                        const capture = yield* TelemetryCapture;
+                        yield* capture.flush;
+                        const wire = (yield* capture.wire).join("\n");
+                        assert.isTrue(wire.length > 0);
+                        for (const secret of [
+                            "hunter22",
+                            "abcdefghijklmnop",
+                            "deadbeefcafe",
+                            "dozjgNryP4J3",
+                            "re_1234567890",
+                            "opaque-session-value",
+                        ])
+                            assert.notInclude(wire, secret);
+                        const [span] = yield* capture.spans;
+                        assert.strictEqual(
+                            span?.attributes["http.request.header.authorization"],
+                            "[REDACTED]",
+                        );
+                        assert.strictEqual(
+                            span?.attributes["session.token"],
+                            "[REDACTED]",
+                        );
+                    }),
+            );
+
+            it.effect("keeps non-secret content and bounds long strings", () =>
+                Effect.gen(function* () {
+                    const bounded = extendRedactionPolicy({
+                        maxStringLength: 16,
+                    });
+                    assert.strictEqual(
+                        redactString(bounded, "a".repeat(40)),
+                        `${"a".repeat(16)}…`,
+                    );
+                    yield* Effect.void.pipe(
+                        Effect.withSpan("plain", {
+                            attributes: { "document.kind": "pleading" },
+                        }),
+                    );
+                    const capture = yield* TelemetryCapture;
+                    yield* capture.flush;
+                    const [span] = yield* capture.spans;
+                    assert.strictEqual(
+                        span?.attributes["document.kind"],
+                        "pleading",
+                    );
+                }),
+            );
+        },
+    );
+});
+
+layer(telemetryCaptureLayer(), { buildPerTest: true })(
+    "observeOperation",
+    (it) => {
+        it.effect(
+            "emits one completion on success with the child summary and parents child spans",
+            () =>
+                Effect.gen(function* () {
+                    const child = Effect.fn("Publication.publish")(function* () {
+                        const operation = yield* OperationContext;
+                        yield* operation.annotate({
+                            "model.provider": "scripted",
+                            "practice.id": "forged",
+                        });
+                        yield* Effect.all(
+                            [
+                                operation.increment("tokens.in", 3),
+                                operation.increment("tokens.in", 4),
+                            ],
+                            {
+                                concurrency: "unbounded",
+                            },
+                        );
+                        return "ok";
+                    });
+                    const value = yield* child().pipe(
+                        observe("drafting.publish"),
+                    );
+                    assert.strictEqual(value, "ok");
+
+                    const completions = yield* completionsAfter(EVENT);
+                    assert.strictEqual(completions.length, 1);
+                    const [completion] = completions;
+                    assert.strictEqual(
+                        completion?.["operation.outcome"],
+                        "success",
+                    );
+                    assert.strictEqual(
+                        completion?.["model.provider"],
+                        "scripted",
+                    );
+                    assert.strictEqual(completion?.["tokens.in"], 7);
+                    assert.strictEqual(completion?.["practice.id"], "p1");
+                    assert.strictEqual(
+                        completion?.["summary.rejected_fields"],
+                        1,
+                    );
+
+                    const capture = yield* TelemetryCapture;
+                    const spans = yield* capture.spans;
+                    const root = spans.find(
+                        (span) => span.name === "drafting.publish",
+                    );
+                    const method = spans.find(
+                        (span) => span.name === "Publication.publish",
+                    );
+                    assert.strictEqual(method?.parentSpanId, root?.spanId);
+                    assert.strictEqual(
+                        root?.attributes["operation.outcome"],
+                        "success",
+                    );
+                }),
+        );
+
+        it.effect(
+            "classifies a typed refusal once and keeps the error code",
+            () =>
+                Effect.gen(function* () {
+                    const exit = yield* Effect.fail(
+                        new Refused({ code: "STALE" }),
+                    ).pipe(observe("drafting.publish"), Effect.exit);
+                    assert.isTrue(Exit.isFailure(exit));
+                    const completions = yield* completionsAfter(EVENT);
+                    assert.deepStrictEqual(
+                        completions.map((completion) => [
+                            completion["operation.outcome"],
+                            completion["operation.error_code"],
+                        ]),
+                        [["expected_failure", "STALE"]],
+                    );
+                }),
+        );
+
+        it.effect("classifies a defect once", () =>
+            Effect.gen(function* () {
+                yield* Effect.die("boom").pipe(
+                    observe("drafting.publish"),
+                    Effect.exit,
+                );
+                const completions = yield* completionsAfter(EVENT);
+                assert.deepStrictEqual(
+                    completions.map(
+                        (completion) => completion["operation.outcome"],
+                    ),
+                    ["defect"],
+                );
+            }),
+        );
+
+        it.effect("still emits exactly one completion when interrupted", () =>
+            Effect.gen(function* () {
+                const started = yield* Deferred.make<void>();
+                const fiber = yield* Deferred.succeed(started, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                    observe("drafting.publish"),
+                    Effect.forkChild,
+                );
+                yield* Deferred.await(started);
+                yield* Fiber.interrupt(fiber);
+                const completions = yield* completionsAfter(EVENT);
+                assert.deepStrictEqual(
+                    completions.map(
+                        (completion) => completion["operation.outcome"],
+                    ),
+                    ["interrupted"],
+                );
+            }),
+        );
+
+        it.effect("keeps concurrent operations' summaries apart", () =>
+            Effect.gen(function* () {
+                const tagged = (value: string) =>
+                    Effect.gen(function* () {
+                        const operation = yield* OperationContext;
+                        yield* operation.annotate({ "request.tag": value });
+                    }).pipe(observe(`op.${value}`));
+                yield* Effect.all([tagged("a"), tagged("b")], {
+                    concurrency: "unbounded",
+                });
+                const completions = yield* completionsAfter(EVENT);
+                assert.deepStrictEqual(
+                    completions
+                        .map((completion) => [
+                            String(completion["operation.name"]),
+                            String(completion["request.tag"]),
+                        ])
+                        .toSorted(([left = ""], [right = ""]) =>
+                            left.localeCompare(right),
+                        ),
+                    [
+                        ["op.a", "a"],
+                        ["op.b", "b"],
+                    ],
+                );
+            }),
+        );
+
+        it.effect("records bounded metrics with registered labels", () =>
+            Effect.gen(function* () {
+                yield* Effect.fail(new Refused({ code: "STALE" })).pipe(
+                    observe("drafting.publish"),
+                    Effect.exit,
+                );
+                const capture = yield* TelemetryCapture;
+                yield* capture.flush;
+                const failures = (yield* capture.metricPoints).filter(
+                    (point) => point.name === "test.operations.failures",
+                );
+                // Metric state is process-wide and cumulative, so pick this test's series.
+                const stale = failures.find(
+                    (point) => point.attributes["error_code"] === "STALE",
+                );
+                assert.deepStrictEqual(stale?.attributes, {
+                    operation: "drafting.publish",
+                    boundary: "remote",
+                    outcome: "expected_failure",
+                    failure_kind: "expected",
+                    error_code: "STALE",
+                });
+            }),
+        );
+    },
+);

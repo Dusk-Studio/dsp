@@ -1,0 +1,269 @@
+import {
+    Cause,
+    Clock,
+    Context,
+    Duration,
+    Effect,
+    Exit,
+    Metric,
+    Ref,
+    type Tracer,
+} from "effect";
+
+export type AttributeValue = string | number | boolean;
+export type Attributes = Readonly<Record<string, AttributeValue>>;
+
+/**
+ * Per-operation state the boundary owns. Child methods add approved counts and
+ * categories to the summary; the boundary reads it once, at completion.
+ */
+export class OperationContext extends Context.Service<
+    OperationContext,
+    {
+        readonly name: string;
+        readonly flowId: string;
+        /**
+         * Merges fields into the completion summary. Reserved keys (identity and
+         * outcome fields) are ignored and counted, never overwritten.
+         */
+        readonly annotate: (fields: Attributes) => Effect.Effect<void>;
+        /** Adds to numeric summary fields, so concurrent children can count. */
+        readonly increment: (field: string, by?: number) => Effect.Effect<void>;
+        readonly summary: Effect.Effect<Attributes>;
+    }
+>()("dusk/OperationContext") {}
+
+/** What the product decides about one finished operation. */
+export type OperationCompletion = {
+    readonly outcome: string;
+    readonly failureKind: string;
+    readonly errorCode?: string | undefined;
+    readonly attributes?: Attributes | undefined;
+};
+
+export type OperationMetrics = {
+    readonly duration: Metric.Metric<Duration.Duration, unknown>;
+    readonly completions: Metric.Metric<number, unknown>;
+    readonly failures: Metric.Metric<number, unknown>;
+};
+
+/** Registered metric names; the product owns them. */
+export function makeOperationMetrics(names: {
+    readonly duration: string;
+    readonly completions: string;
+    readonly failures: string;
+}): OperationMetrics {
+    return {
+        duration: Metric.timer(names.duration, {
+            description: "Operation duration by operation, boundary and outcome",
+        }),
+        completions: Metric.counter(names.completions, {
+            description:
+                "Operation completions by operation, boundary and outcome",
+            incremental: true,
+        }),
+        failures: Metric.counter(names.failures, {
+            description:
+                "Operation failures by operation, boundary, kind and error code",
+            incremental: true,
+        }),
+    };
+}
+
+/** The product's half of the completion contract. */
+export type CompletionPolicy = {
+    /** Log record name, e.g. `valhalla.operation.completed`. */
+    readonly event: string;
+    readonly classify: (exit: Exit.Exit<unknown, unknown>) => OperationCompletion;
+    readonly metrics?: OperationMetrics | undefined;
+    /** Keys children may not set through `annotate`. */
+    readonly reservedKeys?: ReadonlyArray<string> | undefined;
+};
+
+export type OperationDescriptor = {
+    /** Registered static name, e.g. `drafting.publish`. Never interpolated. */
+    readonly name: string;
+    readonly boundary: string;
+    readonly flowId: string;
+    /** Identity and entity references the product approved for this event. */
+    readonly attributes?: Attributes | undefined;
+};
+
+const coreReserved = [
+    "operation.name",
+    "operation.boundary",
+    "operation.outcome",
+    "operation.failure_kind",
+    "operation.error_code",
+    "operation.duration_ms",
+    "flow.id",
+    "summary.rejected_fields",
+];
+
+const boundedLabel = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+/** Metric labels accept only bounded tokens; anything else collapses. */
+export function metricLabel(value: string | undefined): string {
+    if (value === undefined || value === "") return "none";
+    return boundedLabel.test(value) ? value : "other";
+}
+
+const makeContext = (
+    descriptor: OperationDescriptor,
+    reserved: ReadonlySet<string>,
+): Effect.Effect<OperationContext["Service"]> =>
+    Effect.gen(function* () {
+        const fields = yield* Ref.make<Record<string, AttributeValue>>({});
+        const rejected = yield* Ref.make(0);
+        return OperationContext.of({
+            name: descriptor.name,
+            flowId: descriptor.flowId,
+            annotate: (input) =>
+                Effect.gen(function* () {
+                    let refused = 0;
+                    const accepted: Record<string, AttributeValue> = {};
+                    for (const [key, value] of Object.entries(input)) {
+                        if (reserved.has(key)) refused += 1;
+                        else accepted[key] = value;
+                    }
+                    if (refused > 0)
+                        yield* Ref.update(rejected, (count) => count + refused);
+                    yield* Ref.update(fields, (current) => ({
+                        ...current,
+                        ...accepted,
+                    }));
+                }),
+            increment: (field, by = 1) =>
+                reserved.has(field)
+                    ? Ref.update(rejected, (count) => count + 1)
+                    : Ref.update(fields, (current) => {
+                          const previous = current[field];
+                          return {
+                              ...current,
+                              [field]:
+                                  (typeof previous === "number" ? previous : 0) +
+                                  by,
+                          };
+                      }),
+            summary: Effect.gen(function* () {
+                const summary = yield* Ref.get(fields);
+                const refusedCount = yield* Ref.get(rejected);
+                return refusedCount > 0
+                    ? { ...summary, "summary.rejected_fields": refusedCount }
+                    : summary;
+            }),
+        });
+    });
+
+function logAt(outcome: OperationCompletion, event: string) {
+    if (outcome.outcome === "success" || outcome.failureKind === "expected")
+        return Effect.logInfo(event);
+    if (outcome.failureKind === "interrupted") return Effect.logWarning(event);
+    return Effect.logError(event);
+}
+
+function completeOn(
+    span: Tracer.Span,
+    descriptor: OperationDescriptor,
+    policy: CompletionPolicy,
+    context: OperationContext["Service"],
+    startedAt: bigint,
+    exit: Exit.Exit<unknown, unknown>,
+) {
+    return Effect.gen(function* () {
+        const endedAt = yield* Clock.currentTimeNanos;
+        const durationMs = Number(endedAt - startedAt) / 1_000_000;
+        const completion = policy.classify(exit);
+        const summary = yield* context.summary;
+        const attributes: Record<string, AttributeValue> = {
+            ...summary,
+            ...descriptor.attributes,
+            ...completion.attributes,
+            "operation.name": descriptor.name,
+            "operation.boundary": descriptor.boundary,
+            "operation.outcome": completion.outcome,
+            "operation.failure_kind": completion.failureKind,
+            "operation.duration_ms": durationMs,
+            "flow.id": descriptor.flowId,
+        };
+        if (completion.errorCode !== undefined)
+            attributes["operation.error_code"] = completion.errorCode;
+        for (const [key, value] of Object.entries(attributes))
+            span.attribute(key, value);
+
+        yield* logAt(completion, policy.event).pipe(
+            Effect.annotateLogs(attributes),
+        );
+
+        if (policy.metrics) {
+            const labels = {
+                operation: metricLabel(descriptor.name),
+                boundary: metricLabel(descriptor.boundary),
+                outcome: metricLabel(completion.outcome),
+            };
+            yield* Metric.update(
+                Metric.withAttributes(policy.metrics.duration, labels),
+                Duration.millis(durationMs),
+            );
+            yield* Metric.update(
+                Metric.withAttributes(policy.metrics.completions, labels),
+                1,
+            );
+            if (Exit.isFailure(exit))
+                yield* Metric.update(
+                    Metric.withAttributes(policy.metrics.failures, {
+                        ...labels,
+                        failure_kind: metricLabel(completion.failureKind),
+                        error_code: metricLabel(completion.errorCode),
+                    }),
+                    1,
+                );
+        }
+    });
+}
+
+/**
+ * Runs one boundary operation: a root span, an operation context, and exactly
+ * one completion event for success, typed failure, defect and interruption.
+ * The completion runs in an uninterruptible finalizer, so interruption cannot
+ * skip it, and elapsed time comes from Effect's clock.
+ */
+export const observeOperation =
+    (descriptor: OperationDescriptor, policy: CompletionPolicy) =>
+    <A, E, R>(
+        effect: Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E, Exclude<R, OperationContext>> =>
+        Effect.gen(function* () {
+            const span = yield* Effect.currentSpan.pipe(Effect.orDie);
+            const reserved = new Set([
+                ...coreReserved,
+                ...(policy.reservedKeys ?? []),
+            ]);
+            const context = yield* makeContext(descriptor, reserved);
+            const startedAt = yield* Clock.currentTimeNanos;
+            return yield* effect.pipe(
+                Effect.provideService(OperationContext, context),
+                Effect.onExit((exit) =>
+                    completeOn(
+                        span,
+                        descriptor,
+                        policy,
+                        context,
+                        startedAt,
+                        exit,
+                    ),
+                ),
+            );
+        }).pipe(
+            Effect.withSpan(descriptor.name, {
+                attributes: {
+                    "operation.boundary": descriptor.boundary,
+                    "flow.id": descriptor.flowId,
+                },
+            }),
+        );
+
+/** True when the exit ended only through interruption. */
+export function interruptedOnly(exit: Exit.Exit<unknown, unknown>): boolean {
+    return Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+}

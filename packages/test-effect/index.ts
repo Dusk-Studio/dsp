@@ -1,29 +1,41 @@
-import { type Context, Effect, Layer } from "effect";
+import { type Context, Effect, Layer, Ref } from "effect";
+import { TestClock } from "effect/testing";
 
-export function deterministicTestLayer<C, I>(input: {
-    clockTag: Context.Key<C, { now: Effect.Effect<Date> }>;
-    idTag: Context.Key<I, { newId: Effect.Effect<string> }>;
-    now: Date;
-    ids: readonly string[];
-    fallbackIdPrefix?: string;
-}): Layer.Layer<C | I> {
-    return Layer.mergeAll(
-        Layer.succeed(input.clockTag, { now: Effect.succeed(input.now) }),
-        Layer.effect(
-            input.idTag,
-            Effect.sync(() => {
-                let index = 0;
-                return {
-                    newId: Effect.sync(
-                        () =>
-                            input.ids[index++] ??
-                            `${input.fallbackIdPrefix ?? "test-extra"}-${index}`,
+export * from "./faults.ts";
+
+/**
+ * A product ID service that hands out `ids` in order, then `<prefix>-<n>`.
+ * Each layer build starts a fresh sequence; use `buildPerTest: true` when the
+ * sequence is part of the test's contract.
+ */
+export function deterministicIds<I>(input: {
+    readonly idTag: Context.Key<I, { readonly newId: Effect.Effect<string> }>;
+    readonly ids?: ReadonlyArray<string> | undefined;
+    readonly prefix?: string | undefined;
+}): Layer.Layer<I> {
+    return Layer.effect(
+        input.idTag,
+        Effect.gen(function* () {
+            const index = yield* Ref.make(0);
+            return {
+                newId: Ref.getAndUpdate(index, (current) => current + 1).pipe(
+                    Effect.map(
+                        (current) =>
+                            input.ids?.[current] ??
+                            `${input.prefix ?? "id"}-${current + 1}`,
                     ),
-                };
-            }),
-        ),
+                ),
+            };
+        }),
     );
 }
+
+/**
+ * Moves the test clock to an instant. Product clocks read Effect's `Clock`, so
+ * this moves them too; `TestClock.adjust` then advances time from there.
+ */
+export const setInstant = (instant: Date | string): Effect.Effect<void> =>
+    TestClock.setTime(new Date(instant).getTime());
 
 export function assertTestMode(isTest: boolean): void {
     if (!isTest) throw new Error("Test helpers can only run when NODE_ENV=test");
