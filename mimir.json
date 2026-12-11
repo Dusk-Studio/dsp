@@ -8,6 +8,10 @@
             "kind": "unit"
         },
         {
+            "name": "observability-unit",
+            "kind": "unit"
+        },
+        {
             "name": "test-artifacts-unit",
             "kind": "unit"
         },
@@ -93,6 +97,11 @@
             "id": "dev-stack",
             "name": "dev-stack",
             "globs": ["packages/dev-stack/**"]
+        },
+        {
+            "id": "observability",
+            "name": "observability",
+            "globs": ["packages/observability/**"]
         }
     ]
 }

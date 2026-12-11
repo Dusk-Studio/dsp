@@ -1,5 +1,5 @@
 import { assert, describe, it, layer } from "@effect/vitest";
-import { Data, Deferred, Effect, Exit, Fiber, Cause } from "effect";
+import { Cause, Data, Deferred, Effect, Exit, Fiber, Logger } from "effect";
 
 import {
     defaultRedactionPolicy,
@@ -8,7 +8,9 @@ import {
     makeOperationMetrics,
     observeOperation,
     OperationContext,
+    isSecretKey,
     redactString,
+    safeLogFormat,
     type CompletionPolicy,
 } from "./index.ts";
 import { TelemetryCapture, telemetryCaptureLayer } from "./testing.ts";
@@ -158,6 +160,40 @@ describe("credential redaction", () => {
                 }),
             );
         },
+    );
+});
+
+describe("redaction edge cases", () => {
+    it("matches product key patterns with global flags on every call", () => {
+        const policy = extendRedactionPolicy({
+            secretKeys: [/customCredential/g],
+        });
+        assert.isTrue(isSecretKey(policy, "customCredential"));
+        assert.isTrue(isSecretKey(policy, "customCredential"));
+    });
+
+    it.effect("redacts console objects nested past the depth bound", () =>
+        Effect.gen(function* () {
+            const lines: Array<string> = [];
+            let nested: Record<string, unknown> = {
+                password: "deep-secret-value",
+            };
+            for (let depth = 0; depth < 12; depth++) nested = { level: nested };
+            const capture = Logger.map(
+                safeLogFormat(defaultRedactionPolicy),
+                (line) => {
+                    lines.push(line);
+                },
+            );
+            yield* Effect.logInfo("event").pipe(
+                Effect.annotateLogs({ payload: nested }),
+                Effect.provide(
+                    Logger.layer([capture], { mergeWithExisting: false }),
+                ),
+            );
+            assert.isTrue(lines.length > 0);
+            assert.notInclude(lines.join("\n"), "deep-secret-value");
+        }),
     );
 });
 

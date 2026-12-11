@@ -90,7 +90,10 @@ export function redactString(policy: RedactionPolicy, value: string): string {
 }
 
 export function isSecretKey(policy: RedactionPolicy, key: string): boolean {
-    return policy.secretKeys.some((pattern) => pattern.test(key));
+    // A global or sticky pattern keeps lastIndex between calls; match with a fresh copy.
+    return policy.secretKeys.some((pattern) =>
+        new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, "")).test(key),
+    );
 }
 
 function projectValue(policy: RedactionPolicy, value: AnyValue): AnyValue {

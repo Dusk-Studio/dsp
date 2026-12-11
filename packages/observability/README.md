@@ -13,7 +13,7 @@
 
 - `mode: "otlp"` installs separate `OtlpTracer`, `OtlpMetrics` and `OtlpLogger` layers, so each signal keeps its own headers (for example Axiom's events and metrics datasets). They share one `Flusher`.
 - Every signal is encoded through `safeSerialization(policy)`, so spans, metrics, log records and the exception fields the tracer renders from a failure cause all pass the redaction policy before protobuf encoding.
-- A JSON console logger runs alongside the OTLP logger. Its lines pass the same policy.
+- A JSON console logger (`safeConsoleLogger`, formatting through `safeLogFormat`) runs alongside the OTLP logger. Its lines pass the same policy, and values nested past eight levels are replaced with `[REDACTED]`.
 - `mode: "console"` installs only the console logger.
 
 Closing the host scope drains the exporters within `shutdownTimeout` (default 5 seconds). `flushTelemetry(timeout)` drains them on demand, for example at the end of a Trigger attempt. A flush is not proof of delivery: it skips exporters inside their disable window and does not await exports already in flight.
@@ -28,7 +28,7 @@ There is no Node SDK, import hook or auto-instrumentation. Node HTTP, `pg` and U
 - Values lose bearer and basic credentials, URL user info, signed-URL and token query parameters, `key=value` secrets, JWTs and common provider key formats.
 - Attribute lists and strings are bounded by `maxAttributes` and `maxStringLength`.
 
-`extendRedactionPolicy` adds product patterns to the defaults. Redaction covers secrets and credentials only. It is not a privacy filter: a bounded string can still carry user content.
+`extendRedactionPolicy` adds product patterns to the defaults. Key patterns may carry any flags; each check matches with a fresh copy, so a global pattern never skips a key. Redaction covers secrets and credentials only. It is not a privacy filter: a bounded string can still carry user content.
 
 ## Operations
 
