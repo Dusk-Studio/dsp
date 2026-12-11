@@ -80,6 +80,13 @@ Use the primary `ci.yml` workflow on `[opened, synchronize, reopened, ready_for_
 
 Tool repos set `tool-mode: true` and supply `pnpm ci:gate` and `pnpm ci:db`. Tool mode runs one gate job and Mimir submission. Product mode has gate, DB, browser and optional unit shards. Preserve the existing shard and cache contracts when changing their selection.
 
+DSP allows `pull_request_target` only for `.github/workflows/pr-size.yml` through
+the repository Actions policy in `.github/actions-policies/pr-size.json`. GitHub
+blocks this event by default on public repositories. Apply the policy with
+`gh api --method POST repos/Dusk-Studio/dsp/actions/policies --input .github/actions-policies/pr-size.json`
+when provisioning the repository; update the existing policy by ID thereafter.
+The labeler reads PR commits as passive Git data and never executes them.
+
 DSP owns the one [review policy](docs/agent/review.md). Products keep only decision-code hints. See `.github/workflows/pr-size.yml` for effective-line size labels.
 
 Callers supply `runner` and `postgres`. Use the caller's Blacksmith label for `runner`. It must give each job a fresh, ephemeral VM. The OIDC submit job runs on the same label after caller code, so a persistent self-hosted runner would let caller code leave state behind for it. If `postgres-image` is omitted or empty, it defaults to `postgres:18`, which matches production. Use it to select a Postgres image with extensions the caller needs. `browser-shards`, `unit-shards`, and `db-shards` default to 1 and accept integers from 1 to 256, the GitHub matrix limit. DSP uses 1 for all three. `db-timeout-minutes` sets the timeout for each DB shard job, the `db` job, or the combined tool-mode `gate` job, defaulting to 30. With `postgres: true`, gate, DB, unit shards, and browser shards each get their own loopback Postgres and Redis 7 through `TEST_DATABASE_URL` and `REDIS_URL`. Caller scripts select packages and run tests. Outside tool mode, they also install locked dependencies. Product callers pin `.github/workflows/reusable-ci.yml` and the DSP submodule to the same DSP commit in one change.
