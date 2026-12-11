@@ -76,6 +76,13 @@ export type CompletionPolicy = {
     readonly event: string;
     readonly classify: (exit: Exit.Exit<unknown, unknown>) => OperationCompletion;
     readonly metrics?: OperationMetrics | undefined;
+    /** Product-owned common metric labels. Keys and values are bounded tokens. */
+    readonly metricLabels?:
+        | ((
+              descriptor: OperationDescriptor,
+              completion: OperationCompletion,
+          ) => Readonly<Record<string, string>>)
+        | undefined;
     /** Keys children may not set through `annotate`. */
     readonly reservedKeys?: ReadonlyArray<string> | undefined;
     /** The product's names for the boundary-owned fields. */
@@ -85,6 +92,8 @@ export type CompletionPolicy = {
 export type OperationDescriptor = {
     /** Registered static name, e.g. `drafting.publish`. Never interpolated. */
     readonly name: string;
+    /** Span identity when it differs from the product operation value. */
+    readonly spanName?: string | undefined;
     readonly boundary: string;
     readonly flowId: string;
     /** Identity and entity references the product approved for this event. */
@@ -174,7 +183,11 @@ const makeContext = (
     });
 
 function logAt(outcome: OperationCompletion, event: string) {
-    if (outcome.outcome === "success" || outcome.failureKind === "expected")
+    if (
+        outcome.outcome === "success" ||
+        outcome.outcome === "expected_failure" ||
+        outcome.failureKind === "expected"
+    )
         return Effect.logInfo(event);
     if (outcome.failureKind === "interrupted") return Effect.logWarning(event);
     return Effect.logError(event);
@@ -215,11 +228,18 @@ function completeOn(
         );
 
         if (policy.metrics) {
-            const labels = {
-                operation: metricLabel(descriptor.name),
-                boundary: metricLabel(descriptor.boundary),
-                outcome: metricLabel(completion.outcome),
-            };
+            const labels = policy.metricLabels
+                ? Object.fromEntries(
+                      Object.entries(policy.metricLabels(descriptor, completion))
+                          .filter(([key]) => boundedLabel.test(key))
+                          .slice(0, 16)
+                          .map(([key, value]) => [key, metricLabel(value)]),
+                  )
+                : {
+                      operation: metricLabel(descriptor.name),
+                      boundary: metricLabel(descriptor.boundary),
+                      outcome: metricLabel(completion.outcome),
+                  };
             yield* Metric.update(
                 Metric.withAttributes(policy.metrics.duration, labels),
                 Duration.millis(durationMs),
@@ -275,7 +295,7 @@ export const observeOperation =
                 ),
             );
         }).pipe(
-            Effect.withSpan(descriptor.name, {
+            Effect.withSpan(descriptor.spanName ?? descriptor.name, {
                 attributes: {
                     [fields.boundary]: descriptor.boundary,
                     [fields.flowId]: descriptor.flowId,

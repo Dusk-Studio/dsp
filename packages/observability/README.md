@@ -34,10 +34,11 @@ There is no Node SDK, import hook or auto-instrumentation. Node HTTP, `pg` and U
 
 `observeOperation(descriptor, policy)` wraps one boundary operation (a remote, loader, route, job or worker attempt):
 
-- It opens a span named for the registered operation and provides `OperationContext`.
+- It opens a span named for the registered operation and provides `OperationContext`. `descriptor.spanName` sets a separate span name; `descriptor.name` stays the operation value in completions and metric labels.
 - It emits exactly one completion for success, typed failure, defect and interruption. The completion runs in an uninterruptible finalizer, and elapsed time comes from Effect's clock.
 - The completion is a log record named `policy.event`, correlated with the span, plus the same attributes on the span. `policy.classify(exit)` decides the outcome, failure kind and error code.
-- `policy.metrics` (from `makeOperationMetrics`) records duration, completions and failures. Labels are the operation, boundary, outcome, failure kind and error code; a label that is not a short token becomes `other`.
+- `policy.metrics` (from `makeOperationMetrics`) records duration, completions and failures. The common labels are the operation, boundary and outcome; failures add failure kind and error code. A label value that is not a short token becomes `other`.
+- `policy.metricLabels(descriptor, completion)` replaces the common labels with the product's own, for example to add a module. Keys must be short tokens, at most 16 are kept, and each value passes the same short-token rule. Failure kind and error code are still added.
 
 `policy.fields` names the boundary-owned fields (operation name, boundary, outcome, failure kind, error code, duration, flow ID); the defaults are `operation.*` and `flow.id`.
 
