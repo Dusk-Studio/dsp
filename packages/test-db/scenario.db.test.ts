@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { expect, it } from "vitest";
 
 import { scenario as defineScenario, restoreScenario } from "./index.ts";
@@ -195,6 +195,47 @@ it("caches each caller key without rebuilding an earlier hash", () =>
                 expect(after.map((row) => row.name)).toContain(before?.name);
                 yield* restoreScenario(first, worker);
                 expect(builds.count).toBe(2);
+            }),
+        ),
+    ));
+
+it("restores a cached fingerprint while another fingerprint builds", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const builds = { count: 0 };
+                const warm = scenario(builds).define();
+                const template = yield* scratchTemplate();
+                const a = yield* scratchWorker(template);
+                const b = yield* scratchWorker(template);
+                yield* restoreScenario(warm, b);
+
+                const started = yield* Deferred.make<void>();
+                const release = yield* Deferred.make<void>();
+                const cold = defineScenario(
+                    warm.name,
+                    () =>
+                        Effect.gen(function* () {
+                            yield* Deferred.succeed(started, undefined);
+                            yield* Deferred.await(release);
+                        }),
+                    { key: "cold" },
+                );
+                const building = yield* restoreScenario(cold, a).pipe(
+                    Effect.forkScoped,
+                );
+                yield* Deferred.await(started);
+                yield* restoreScenario(warm, b).pipe(
+                    Effect.timeout("3 seconds"),
+                    Effect.ensuring(Deferred.succeed(release, undefined)),
+                );
+                expect(yield* itemNames(b.url)).toEqual([
+                    "seed-1",
+                    "seed-2",
+                    "seed-3",
+                ]);
+                expect(builds.count).toBe(1);
+                yield* Fiber.join(building);
             }),
         ),
     ));

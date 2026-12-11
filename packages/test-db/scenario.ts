@@ -59,7 +59,7 @@ export function scenarioTemplateName(
 
 function scenarioLock(
     db: TestPostgres,
-    mode: "lock" | "lock_shared" | "unlock_shared",
+    mode: "lock" | "lock_shared",
     key: string,
 ) {
     return db.query(
@@ -86,16 +86,16 @@ export const restoreScenario = Effect.fnUntraced(function* <E = never, R = never
         });
     const hash = sha(`${scenario.name}\0${scenario.key}`).slice(0, 12);
     const name = scenarioTemplateName(worker.template, scenario.name, hash);
-    const key = `${worker.template}/${scenario.name}`;
+    const key = `${worker.template}/${scenario.name}/${hash}`;
     const maintenance = withDatabase(worker.url, "postgres");
 
     yield* Effect.scoped(
         Effect.gen(function* () {
             const db = yield* openPostgres(maintenance);
-            yield* scenarioLock(db, "lock_shared", key);
-            if (yield* exists(db, name))
+            if (yield* exists(db, name)) {
+                yield* scenarioLock(db, "lock_shared", key);
                 return yield* replaceWorkerDatabase(db, name, worker);
-            yield* scenarioLock(db, "unlock_shared", key);
+            }
             yield* buildAndRestore(scenario, worker, name, key, maintenance);
         }),
     );
@@ -116,7 +116,7 @@ const buildAndRestore = <E, R>(
             yield* lockTemplate(db, worker.template);
             yield* scenarioLock(db, "lock", key);
             if (!(yield* exists(db, name)))
-                yield* buildTemplate(db, scenario, worker, name, key);
+                yield* buildTemplate(db, scenario, worker, name);
             yield* replaceWorkerDatabase(db, name, worker);
         }),
     );
@@ -126,10 +126,9 @@ const buildTemplate = <E, R>(
     scenario: TestScenario<E, R>,
     worker: WorkerDatabase,
     name: string,
-    key: string,
 ) =>
     Effect.gen(function* () {
-        const comment = `dusk-test-db scenario ${key}`;
+        const comment = `dusk-test-db scenario ${worker.template}/${scenario.name}`;
         const building = `${name}${scenarioBuildSuffix}`;
         const quoted = quoteIdentifier(building);
         // A crashed build can leave this partial copy even before it receives a comment.
