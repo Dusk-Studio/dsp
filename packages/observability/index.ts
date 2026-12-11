@@ -11,6 +11,7 @@ export {
     type RedactionPolicy,
 } from "./redaction.ts";
 export {
+    defaultCompletionFields,
     interruptedOnly,
     makeOperationMetrics,
     metricLabel,
@@ -18,6 +19,7 @@ export {
     OperationContext,
     type AttributeValue,
     type Attributes,
+    type CompletionFields,
     type CompletionPolicy,
     type OperationCompletion,
     type OperationDescriptor,

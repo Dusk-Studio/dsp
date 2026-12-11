@@ -39,6 +39,8 @@ There is no Node SDK, import hook or auto-instrumentation. Node HTTP, `pg` and U
 - The completion is a log record named `policy.event`, correlated with the span, plus the same attributes on the span. `policy.classify(exit)` decides the outcome, failure kind and error code.
 - `policy.metrics` (from `makeOperationMetrics`) records duration, completions and failures. Labels are the operation, boundary, outcome, failure kind and error code; a label that is not a short token becomes `other`.
 
+`policy.fields` names the boundary-owned fields (operation name, boundary, outcome, failure kind, error code, duration, flow ID); the defaults are `operation.*` and `flow.id`.
+
 Child methods add to the completion through `OperationContext.annotate` and `increment`, never by annotating the current span. Reserved keys (operation and flow fields, plus `policy.reservedKeys`) are ignored and counted in `summary.rejected_fields`. Each operation owns its summary, so concurrent operations never share fields.
 
 ## Testing
