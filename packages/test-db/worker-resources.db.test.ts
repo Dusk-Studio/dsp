@@ -53,7 +53,7 @@ it("restores committed data, schema and sequences from the template", () =>
         }),
     ));
 
-it("fails a restore with the leaked transaction's pid, state and age", () =>
+it("fails a restore with the leaked transaction's pid, backend type, state and age", () =>
     Effect.runPromise(
         Effect.gen(function* () {
             const { database } = yield* readTestWorker;
@@ -71,11 +71,12 @@ it("fails a restore with the leaked transaction's pid, state and age", () =>
                     expect(error).toMatchObject({
                         _tag: "TestDatabaseLeakError",
                         message: expect.stringContaining(
-                            `pid ${rows[0]?.pid} idle in transaction for`,
+                            `pid ${rows[0]?.pid} client backend idle in transaction for`,
                         ),
                         sessions: [
                             {
                                 pid: rows[0]?.pid,
+                                backend_type: "client backend",
                                 state: "idle in transaction",
                                 seconds: expect.any(Number),
                             },

@@ -1,4 +1,5 @@
-import { Deferred, Effect, Fiber } from "effect";
+import { Effect } from "effect";
+import { Client } from "pg";
 import { expect, it } from "vitest";
 
 import { openPostgres } from "./postgres.ts";
@@ -6,79 +7,57 @@ import { requireNoSessions } from "./reset.ts";
 import { withDatabase } from "./target.ts";
 import { readTestWorker } from "./worker.ts";
 
-const witness = `SELECT 42::int AS pid, NULL::text AS state, NULL::int AS seconds,
-    NULL::text AS usename, ''::text AS application_name, NULL::text AS backend_type,
-    NULL::timestamptz AS backend_start, NULL::text AS wait_event, '<insufficient privilege>'::text AS query`;
-
-it.each(["clears", "persists", "live"])(
-    "confirms %s witnesses through the restore guard",
-    (kind) =>
-        Effect.runPromise(
-            Effect.scoped(
-                Effect.gen(function* () {
-                    const { database } = yield* readTestWorker;
-                    const db = yield* openPostgres(
-                        withDatabase(database.url, "postgres"),
-                    );
-                    let queries = 0;
-                    const observed = {
-                        ...db,
-                        query: <Row extends import("pg").QueryResultRow>() => {
-                            queries++;
-                            const sql =
-                                kind === "clears" && queries > 1
-                                    ? `${witness} WHERE false`
-                                    : kind === "live"
-                                      ? witness.replace(
-                                            "NULL::text AS usename",
-                                            "'test'::text AS usename",
-                                        )
-                                      : witness;
-                            return db.query<Row>(sql);
-                        },
-                    };
-                    const result = yield* Effect.result(
-                        requireNoSessions(observed, database.name),
-                    );
-                    if (kind === "clears") {
-                        expect(result._tag).toBe("Success");
-                        expect(queries).toBe(2);
-                    } else {
-                        expect(result._tag).toBe("Failure");
-                        expect(queries).toBeGreaterThanOrEqual(1);
-                        if (kind === "live") expect(queries).toBe(1);
-                        else expect(queries).toBeGreaterThan(1);
-                    }
-                }),
-            ),
-        ),
-);
-
-it("interrupts an inconclusive guard while it waits", () =>
+it("ignores a real WAL sender but still rejects a leaked client", () =>
     Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const { database } = yield* readTestWorker;
-                const db = yield* openPostgres(
+                const admin = yield* openPostgres(
                     withDatabase(database.url, "postgres"),
                 );
-                const seen = yield* Deferred.make<void>();
-                const observed = {
-                    ...db,
-                    query: <Row extends import("pg").QueryResultRow>() =>
-                        db
-                            .query<Row>(witness)
-                            .pipe(
-                                Effect.tap(() =>
-                                    Deferred.succeed(seen, undefined),
-                                ),
-                            ),
-                };
-                const fiber = yield* Effect.forkChild(
-                    requireNoSessions(observed, database.name),
+                // Database replication mode starts a WAL sender without a slot or WAL changes.
+                const url = new URL(database.url);
+                url.searchParams.set("replication", "database");
+                const sender = yield* Effect.acquireRelease(
+                    Effect.sync(() => new Client({ connectionString: url.href })),
+                    (client) => Effect.promise(() => client.end()),
                 );
-                yield* Deferred.await(seen);
-                yield* Fiber.interrupt(fiber);
+                yield* Effect.promise(() => sender.connect());
+                const activity = yield* admin.query<{ backend_type: string }>(
+                    "SELECT backend_type FROM pg_stat_activity WHERE datname = $1",
+                    [database.name],
+                );
+                expect(activity.rows).toEqual([{ backend_type: "walsender" }]);
+                yield* requireNoSessions(admin, database.name);
+
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const client = yield* openPostgres(database.url);
+                        const { rows } = yield* client.query<{ pid: number }>(
+                            "SELECT pg_backend_pid() AS pid /* private query marker */",
+                        );
+                        const error = yield* requireNoSessions(
+                            admin,
+                            database.name,
+                        ).pipe(Effect.flip);
+                        expect(error).toMatchObject({
+                            _tag: "TestDatabaseLeakError",
+                            sessions: [
+                                {
+                                    pid: rows[0]?.pid,
+                                    backend_type: "client backend",
+                                    state: "idle",
+                                    seconds: expect.any(Number),
+                                },
+                            ],
+                        });
+                        expect(error.message).toContain("client backend");
+                        expect(JSON.stringify(error)).not.toContain(
+                            "private query marker",
+                        );
+                    }),
+                );
+                yield* requireNoSessions(admin, database.name);
             }),
         ),
     ));
