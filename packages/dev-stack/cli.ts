@@ -192,11 +192,9 @@ async function main() {
                 "-E",
                 "75",
                 join(registry, `${id}.lock`),
-                "heim",
-                "env",
-                "run",
-                `${config.project}/dev`,
-                "--",
+                ...(config.services
+                    ? []
+                    : ["heim", "env", "run", `${config.project}/dev`, "--"]),
                 process.execPath,
                 script,
                 "supervise",

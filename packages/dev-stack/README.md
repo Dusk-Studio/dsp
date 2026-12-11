@@ -80,4 +80,4 @@ The shared servers, service credentials and supervisor registry live under `${XD
 
 A stopped process makes the supervisor tear down the whole lane. Normal signals use the same cleanup. Each process group has an IPC guardian that kills the group if its supervisor dies. A supervisor killed with SIGKILL cannot run database finalizers; the next `dev:up` replaces its named dev database and clears its Redis slot before use. `dev:down` needs a live supervisor. No deployed service is inspected or changed.
 
-`services` is a test seam for a dedicated loopback Postgres and Redis pair. `databasePrefix` must produce explicit `*_dev_*` database names. DSP's interface test uses only `dusk_shared_test_dev_*` on localhost:5432. Product configs omit it and use the managed servers.
+`services` is a test seam for a dedicated loopback Postgres and Redis pair. `databasePrefix` must produce explicit `*_dev_*` database names. The seam inherits the test runner environment instead of invoking Heim again, so CI needs no Infisical access. DSP's interface test uses only `dusk_shared_test_dev_*` on localhost:5432. Product configs omit it and use the managed servers.
