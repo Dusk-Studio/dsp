@@ -183,7 +183,11 @@ const makeContext = (
     });
 
 function logAt(outcome: OperationCompletion, event: string) {
-    if (outcome.outcome === "success" || outcome.failureKind === "expected")
+    if (
+        outcome.outcome === "success" ||
+        outcome.outcome === "expected_failure" ||
+        outcome.failureKind === "expected"
+    )
         return Effect.logInfo(event);
     if (outcome.failureKind === "interrupted") return Effect.logWarning(event);
     return Effect.logError(event);

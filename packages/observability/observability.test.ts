@@ -374,6 +374,40 @@ layer(telemetryCaptureLayer(), { buildPerTest: true })(
                 }),
         );
 
+        it.effect("logs a product domain refusal at info level", () =>
+            Effect.gen(function* () {
+                yield* Effect.fail(new Refused({ code: "DOMAIN_REFUSED" })).pipe(
+                    observeOperation(
+                        {
+                            name: "domain-refusal",
+                            boundary: "remote",
+                            flowId: "domain",
+                        },
+                        {
+                            ...policy,
+                            classify: () => ({
+                                outcome: "expected_failure",
+                                failureKind: "domain",
+                                errorCode: "DOMAIN_REFUSED",
+                            }),
+                        },
+                    ),
+                    Effect.exit,
+                );
+                const capture = yield* TelemetryCapture;
+                yield* capture.flush;
+                const completion = (yield* capture.logs).find(
+                    (log) =>
+                        log.attributes["operation.name"] === "domain-refusal",
+                );
+                assert.strictEqual(completion?.severity, "Info");
+                assert.strictEqual(
+                    completion?.attributes["operation.failure_kind"],
+                    "domain",
+                );
+            }),
+        );
+
         it.effect("classifies a defect once", () =>
             Effect.gen(function* () {
                 yield* Effect.die("boom").pipe(
