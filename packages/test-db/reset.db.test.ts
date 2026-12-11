@@ -61,3 +61,48 @@ it("ignores a real WAL sender but still rejects a leaked client", () =>
             }),
         ),
     ));
+
+it("rejects a client whose backend type is hidden from the observer", () =>
+    Effect.runPromise(
+        Effect.scoped(
+            Effect.gen(function* () {
+                const { database } = yield* readTestWorker;
+                const client = yield* openPostgres(database.url);
+                const { rows } = yield* client.query<{ pid: number }>(
+                    "SELECT pg_backend_pid() AS pid",
+                );
+                const observer = yield* openPostgres(
+                    withDatabase(database.url, "postgres"),
+                );
+                // This built-in role has no permission to read other roles' session details.
+                yield* observer.query("SET ROLE pg_read_all_settings");
+                expect(
+                    (yield* observer.query(
+                        "SELECT backend_type FROM pg_stat_activity WHERE datname = $1",
+                        [database.name],
+                    )).rows,
+                ).toEqual([{ backend_type: null }]);
+                const error = yield* requireNoSessions(
+                    observer,
+                    database.name,
+                ).pipe(Effect.flip);
+                expect(error).toMatchObject({
+                    _tag: "TestDatabaseLeakError",
+                    sessions: [
+                        {
+                            pid: rows[0]?.pid,
+                            backend_type: null,
+                            state: null,
+                            seconds: null,
+                        },
+                    ],
+                });
+                expect(error.message).toContain(
+                    `pid ${rows[0]?.pid} unknown backend`,
+                );
+                expect((yield* client.query("SELECT 1 AS alive")).rows).toEqual([
+                    { alive: 1 },
+                ]);
+            }),
+        ),
+    ));

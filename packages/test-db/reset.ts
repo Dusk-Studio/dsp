@@ -1,4 +1,4 @@
-import { Data, Effect } from "effect";
+import { Clock, Data, Effect } from "effect";
 
 import { openPostgres, type TestPostgres } from "./postgres.ts";
 import {
@@ -25,7 +25,7 @@ export class TestDatabaseLeakError extends Data.TaggedError(
     message: string;
     sessions: readonly {
         pid: number;
-        backend_type: string;
+        backend_type: string | null;
         state: string | null;
         seconds: number | null;
     }[];
@@ -35,24 +35,48 @@ export const requireNoSessions = Effect.fnUntraced(function* (
     db: TestPostgres,
     database: string,
 ) {
-    const { rows: sessions } = yield* db.query<{
-        pid: number;
-        backend_type: string;
-        state: string | null;
-        seconds: number | null;
-    }>(
-        `SELECT pid, backend_type, state,
-                extract(epoch FROM now() - coalesce(xact_start, query_start, backend_start))::int AS seconds
-         FROM pg_stat_activity
-         WHERE datname = $1 AND backend_type = 'client backend'
-         ORDER BY pid`,
-        [database],
-    );
-    if (sessions.length === 0) return;
-    return yield* new TestDatabaseLeakError({
-        message: `Cannot restore ${database}: leaked sessions\n${sessions.map((row) => `pid ${row.pid} ${row.backend_type} ${row.state ?? "unknown"} for ${row.seconds}s`).join("\n")}`,
-        sessions,
-    });
+    const deadline = (yield* Clock.currentTimeMillis) + 2_000;
+    while (true) {
+        // Each query uses a new autocommit transaction and statistics snapshot.
+        const { rows } = yield* db.query<{
+            pid: number;
+            state: string | null;
+            seconds: number | null;
+            usename: string | null;
+            application_name: string | null;
+            backend_type: string | null;
+            backend_start: Date | null;
+        }>(
+            `SELECT pid, state, usename, application_name, backend_type, backend_start,
+                    extract(epoch FROM now() - coalesce(xact_start, query_start, backend_start))::int AS seconds
+             FROM pg_stat_activity WHERE datname = $1 AND (backend_type = 'client backend' OR backend_type IS NULL) ORDER BY pid`,
+            [database],
+        );
+        if (rows.length === 0) return;
+        const inconclusive = rows.every(
+            (row) =>
+                row.usename === null &&
+                row.backend_type === null &&
+                row.backend_start === null &&
+                row.state === null &&
+                (row.application_name === "" || row.application_name === null),
+        );
+        if (!inconclusive || (yield* Clock.currentTimeMillis) >= deadline) {
+            const sessions = rows.map(
+                ({ pid, backend_type, state, seconds }) => ({
+                    pid,
+                    backend_type,
+                    state,
+                    seconds,
+                }),
+            );
+            return yield* new TestDatabaseLeakError({
+                message: `Cannot restore ${database}: leaked sessions\n${sessions.map((row) => `pid ${row.pid} ${row.backend_type ?? "unknown backend"} ${row.state ?? "unknown"} for ${row.seconds}s`).join("\n")}`,
+                sessions,
+            });
+        }
+        yield* Effect.sleep(10);
+    }
 });
 
 export const validateWorker = Effect.fnUntraced(function* (
