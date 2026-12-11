@@ -260,6 +260,101 @@ layer(telemetryCaptureLayer(), { buildPerTest: true })(
                 }),
         );
 
+        it.effect("keeps span identity separate from operation identity", () =>
+            Effect.gen(function* () {
+                yield* Effect.void.pipe(
+                    observeOperation(
+                        {
+                            name: "publish",
+                            spanName: "product.remote.drafting.publish",
+                            boundary: "remote",
+                            flowId: "separate-span",
+                        },
+                        policy,
+                    ),
+                );
+                const capture = yield* TelemetryCapture;
+                yield* capture.flush;
+                const span = (yield* capture.spans).find(
+                    (span) => span.name === "product.remote.drafting.publish",
+                );
+                assert.isDefined(span);
+                assert.strictEqual(span?.attributes["operation.name"], "publish");
+                assert.strictEqual(
+                    (yield* capture.completions(EVENT))[0]?.["operation.name"],
+                    "publish",
+                );
+                assert.isTrue(
+                    (yield* capture.metricPoints).some(
+                        (point) =>
+                            point.name === "test.operations.completed" &&
+                            point.attributes["operation"] === "publish",
+                    ),
+                );
+            }),
+        );
+
+        it.effect("uses bounded product labels and keeps failure labels", () =>
+            Effect.gen(function* () {
+                yield* Effect.fail(new Refused({ code: "CUSTOM_STALE" })).pipe(
+                    observeOperation(
+                        {
+                            name: "custom-publish",
+                            spanName: "product.remote.drafting.custom-publish",
+                            boundary: "remote",
+                            flowId: "custom-labels",
+                        },
+                        {
+                            ...policy,
+                            metricLabels: (descriptor, completion) => ({
+                                module: "drafting",
+                                operation: descriptor.name,
+                                boundary: descriptor.boundary,
+                                outcome: completion.outcome,
+                                invalid: "x".repeat(65),
+                                "invalid key": "ignored",
+                                ...Object.fromEntries(
+                                    Array.from({ length: 20 }, (_, i) => [
+                                        `extra${i}`,
+                                        "bounded",
+                                    ]),
+                                ),
+                            }),
+                        },
+                    ),
+                    Effect.exit,
+                );
+                const capture = yield* TelemetryCapture;
+                yield* capture.flush;
+                const points = (yield* capture.metricPoints).filter(
+                    (point) => point.attributes["operation"] === "custom-publish",
+                );
+                assert.isTrue(points.length > 0);
+                for (const point of points) {
+                    assert.strictEqual(point.attributes["module"], "drafting");
+                    assert.strictEqual(
+                        point.attributes["outcome"],
+                        "expected_failure",
+                    );
+                    assert.strictEqual(point.attributes["invalid"], "other");
+                    assert.notProperty(point.attributes, "invalid key");
+                    assert.notProperty(point.attributes, "extra19");
+                    assert.isAtMost(Object.keys(point.attributes).length, 18);
+                }
+                const failure = points.find(
+                    (point) => point.name === "test.operations.failures",
+                );
+                assert.strictEqual(
+                    failure?.attributes["error_code"],
+                    "CUSTOM_STALE",
+                );
+                assert.strictEqual(
+                    failure?.attributes["failure_kind"],
+                    "expected",
+                );
+            }),
+        );
+
         it.effect(
             "classifies a typed refusal once and keeps the error code",
             () =>
