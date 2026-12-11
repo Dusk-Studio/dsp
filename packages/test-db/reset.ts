@@ -25,6 +25,7 @@ export class TestDatabaseLeakError extends Data.TaggedError(
     message: string;
     sessions: readonly {
         pid: number;
+        backend_type: string | null;
         state: string | null;
         seconds: number | null;
     }[];
@@ -45,12 +46,10 @@ export const requireNoSessions = Effect.fnUntraced(function* (
             application_name: string | null;
             backend_type: string | null;
             backend_start: Date | null;
-            wait_event: string | null;
-            query: string | null;
         }>(
-            `SELECT pid, state, usename, application_name, backend_type, backend_start, wait_event, query,
+            `SELECT pid, state, usename, application_name, backend_type, backend_start,
                     extract(epoch FROM now() - coalesce(xact_start, query_start, backend_start))::int AS seconds
-             FROM pg_stat_activity WHERE datname = $1 ORDER BY pid`,
+             FROM pg_stat_activity WHERE datname = $1 AND (backend_type = 'client backend' OR backend_type IS NULL) ORDER BY pid`,
             [database],
         );
         if (rows.length === 0) return;
@@ -60,17 +59,19 @@ export const requireNoSessions = Effect.fnUntraced(function* (
                 row.backend_type === null &&
                 row.backend_start === null &&
                 row.state === null &&
-                (row.application_name === "" || row.application_name === null) &&
-                row.query === "<insufficient privilege>",
+                (row.application_name === "" || row.application_name === null),
         );
         if (!inconclusive || (yield* Clock.currentTimeMillis) >= deadline) {
-            const sessions = rows.map(({ pid, state, seconds }) => ({
-                pid,
-                state,
-                seconds,
-            }));
+            const sessions = rows.map(
+                ({ pid, backend_type, state, seconds }) => ({
+                    pid,
+                    backend_type,
+                    state,
+                    seconds,
+                }),
+            );
             return yield* new TestDatabaseLeakError({
-                message: `Cannot restore ${database}: leaked sessions\n${sessions.map((row) => `pid ${row.pid} ${row.state ?? "unknown"} for ${row.seconds}s`).join("\n")}`,
+                message: `Cannot restore ${database}: leaked sessions\n${sessions.map((row) => `pid ${row.pid} ${row.backend_type ?? "unknown backend"} ${row.state ?? "unknown"} for ${row.seconds}s`).join("\n")}`,
                 sessions,
             });
         }
