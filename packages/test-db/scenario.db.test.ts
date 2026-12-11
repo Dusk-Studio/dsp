@@ -1,44 +1,32 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { Effect } from "effect";
-import { Client, Pool } from "pg";
-import { afterAll, expect, it } from "vitest";
+import { expect, it } from "vitest";
 
-import { restoreScenario, type TestScenario } from "./index.ts";
-import { openPostgres, type TestPostgresError } from "./postgres.ts";
+import { scenario as defineScenario, restoreScenario } from "./index.ts";
+import { openPostgres } from "./postgres.ts";
 import { withDatabase } from "./target.ts";
 import { readTestWorker } from "./worker.ts";
 import { workerCopyComment, type WorkerDatabase } from "./workers.ts";
 
-const sourceDir = mkdtempSync(join(tmpdir(), "dusk-scenario-"));
-afterAll(() => rmSync(sourceDir, { recursive: true, force: true }));
-
-/** A fresh source file gives each scenario a hash no earlier run has built. */
 function scenario(builds: { count: number }, rows = 3) {
-    const source = join(sourceDir, `${randomUUID()}.ts`);
-    writeFileSync(source, randomUUID());
     const name = `t${randomUUID().slice(0, 8)}`;
-    const define = (): TestScenario<TestPostgresError> => ({
-        name,
-        sources: [source],
-        build: (database) =>
-            Effect.gen(function* () {
-                builds.count++;
-                const db = yield* openPostgres(database.url);
-                yield* db.query(
-                    "INSERT INTO public.items (name) SELECT 'seed-' || n FROM generate_series(1, $1) n",
-                    [rows],
-                );
-                // A builder that leaks a session must not leave it on the template.
-                const leaked = new Client({ connectionString: database.url });
-                leaked.on("error", () => {});
-                yield* Effect.promise(() => leaked.connect());
-            }),
-    });
-    return { source, define };
+    return {
+        define: (key = randomUUID()) =>
+            defineScenario(
+                name,
+                (database) =>
+                    Effect.gen(function* () {
+                        builds.count++;
+                        const db = yield* openPostgres(database.url);
+                        yield* db.query(
+                            "INSERT INTO public.items (name) SELECT 'seed-' || n FROM generate_series(1, $1) n",
+                            [rows],
+                        );
+                    }),
+                { key },
+            ),
+    };
 }
 
 const admin = Effect.gen(function* () {
@@ -46,10 +34,7 @@ const admin = Effect.gen(function* () {
     return yield* openPostgres(withDatabase(database.url, "postgres"));
 });
 
-/**
- * A scratch migrated template. The other test file holds sessions on the shared template, and
- * Postgres refuses to copy a template with sessions.
- */
+/** Scratch templates isolate cache cleanup from other files and runs. */
 const scratchTemplate = Effect.fnUntraced(function* () {
     const { database } = yield* readTestWorker;
     const name = `dusk_shared_test_scn${randomUUID().slice(0, 8)}`;
@@ -114,13 +99,16 @@ const scenarioTemplates = Effect.fnUntraced(function* (
     return rows;
 });
 
-const itemNames = Effect.fnUntraced(function* (url: string) {
-    const db = yield* openPostgres(url);
-    const { rows } = yield* db.query<{ name: string }>(
-        "SELECT name FROM public.items ORDER BY id",
+const itemNames = (url: string) =>
+    Effect.scoped(
+        Effect.gen(function* () {
+            const db = yield* openPostgres(url);
+            const { rows } = yield* db.query<{ name: string }>(
+                "SELECT name FROM public.items ORDER BY id",
+            );
+            return rows.map(({ name }) => name);
+        }),
     );
-    return rows.map(({ name }) => name);
-});
 
 it("builds a scenario once and restores it over local changes", () =>
     Effect.runPromise(
@@ -136,11 +124,17 @@ it("builds a scenario once and restores it over local changes", () =>
                     "seed-2",
                     "seed-3",
                 ]);
-                const db = yield* openPostgres(worker.url);
-                yield* db.query(
-                    "INSERT INTO public.items (name) VALUES ('local')",
+                yield* Effect.scoped(
+                    Effect.gen(function* () {
+                        const db = yield* openPostgres(worker.url);
+                        yield* db.query(
+                            "INSERT INTO public.items (name) VALUES ('local')",
+                        );
+                        yield* db.query(
+                            "DELETE FROM public.items WHERE name = 'seed-1'",
+                        );
+                    }),
                 );
-                yield* db.query("DELETE FROM public.items WHERE name = 'seed-1'");
 
                 yield* restoreScenario(world, worker);
                 expect(builds.count).toBe(1);
@@ -176,12 +170,12 @@ it("builds a scenario once and restores it over local changes", () =>
         ),
     ));
 
-it("rebuilds when a source changes and drops the old template", () =>
+it("caches each caller key without rebuilding an earlier hash", () =>
     Effect.runPromise(
         Effect.scoped(
             Effect.gen(function* () {
                 const builds = { count: 0 };
-                const { source, define } = scenario(builds);
+                const { define } = scenario(builds);
                 const worker = yield* scratchWorker(yield* scratchTemplate());
                 const first = define();
                 yield* restoreScenario(first, worker);
@@ -190,80 +184,17 @@ it("rebuilds when a source changes and drops the old template", () =>
                     first.name,
                 );
 
-                writeFileSync(source, randomUUID());
-                yield* restoreScenario(first, worker);
+                yield* restoreScenario(define(), worker);
 
                 expect(builds.count).toBe(2);
                 const after = yield* scenarioTemplates(
                     worker.template,
                     first.name,
                 );
-                expect(after).toHaveLength(1);
-                expect(after[0]?.name).not.toBe(before?.name);
-            }),
-        ),
-    ));
-
-it("restores under a pool with live connections, which reconnects afterwards", () =>
-    Effect.runPromise(
-        Effect.scoped(
-            Effect.gen(function* () {
-                const world = scenario({ count: 0 }).define();
-                const worker = yield* scratchWorker(yield* scratchTemplate());
-                yield* restoreScenario(world, worker);
-                const pool = yield* Effect.acquireRelease(
-                    Effect.sync(() => {
-                        const pool = new Pool({
-                            connectionString: worker.url,
-                            max: 3,
-                        });
-                        pool.on("error", () => {});
-                        return pool;
-                    }),
-                    (pool) => Effect.promise(() => pool.end()),
-                );
-                const insert = () =>
-                    pool.query(
-                        "INSERT INTO public.items (name) VALUES ('pooled')",
-                    );
-                yield* Effect.promise(() =>
-                    Promise.all([insert(), insert(), insert()]),
-                );
-                expect(pool.totalCount).toBe(3);
-
-                yield* restoreScenario(world, worker);
-
-                const { rows } = yield* Effect.promise(() =>
-                    pool.query<{ count: number }>(
-                        "SELECT count(*)::int AS count FROM public.items",
-                    ),
-                );
-                expect(rows).toEqual([{ count: 3 }]);
-                // Two pooled sessions still commit and block each other normally.
-                const holder = yield* Effect.promise(() => pool.connect());
-                yield* Effect.promise(() =>
-                    holder.query(
-                        "BEGIN; UPDATE public.items SET name = 'held' WHERE id = 1",
-                    ),
-                );
-                const blocked = yield* Effect.promise(() =>
-                    pool
-                        .query(
-                            "SET lock_timeout = 100; UPDATE public.items SET name = 'x' WHERE id = 1",
-                        )
-                        .then(
-                            () => "updated",
-                            (error: { code?: string }) => error.code,
-                        ),
-                );
-                expect(blocked).toBe("55P03");
-                yield* Effect.promise(() => holder.query("COMMIT"));
-                holder.release();
-                expect(yield* itemNames(worker.url)).toEqual([
-                    "held",
-                    "seed-2",
-                    "seed-3",
-                ]);
+                expect(after).toHaveLength(2);
+                expect(after.map((row) => row.name)).toContain(before?.name);
+                yield* restoreScenario(first, worker);
+                expect(builds.count).toBe(2);
             }),
         ),
     ));

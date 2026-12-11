@@ -1,6 +1,6 @@
 # Test database helpers
 
-`@dusk/test-db` gives each Vitest worker its own copy of a migrated Postgres template and, optionally, its own Redis database. It also resets tables between tests, restores seeded scenario templates and counts queries. Products own migrations, seeds, settings and Redis configuration.
+`@dusk/test-db` gives each Vitest worker its own copy of a migrated Postgres template and, optionally, its own Redis database. It restores the migrated template or a seeded scenario before each test and counts queries. Products own migrations, seeds, settings and Redis configuration.
 
 Add it as a `workspace:*` development dependency.
 
@@ -11,11 +11,12 @@ Add it as a `workspace:*` development dependency.
 | `@dusk/test-db/global-setup` | The global setup `dbPreset` runs                                      |
 | `@dusk/test-db/setup`        | The per-worker setup file `dbPreset` runs                             |
 | `@dusk/test-db/worker`       | `TestWorker` service and `workerLayer`                                |
+| `@dusk/test-db/sql`          | `restoredSql` per-test Effect SQL layer                               |
 
 ## Environment
 
 - `NODE_ENV=test`.
-- `TEST_DATABASE_URL`: the migrated template. It must be a loopback `postgres://` or `postgresql://` URL with no query or fragment, naming a database whose name has a `test` segment, such as `app_test`. Its role owns the template, can create and drop databases, and can signal sessions on the template and its worker copies. Grant `pg_signal_backend` if test clients use other non-superuser roles. Postgres may hide query text and state for other roles unless the reset role has `pg_read_all_stats`.
+- `TEST_DATABASE_URL`: the migrated template. It must be a loopback `postgres://` or `postgresql://` URL with no query or fragment, naming a database whose name has a `test` segment, such as `app_test`. Its role owns the template, can create and drop databases, and can signal sessions on the template during worker provisioning. Grant `pg_signal_backend` if template clients use other non-superuser roles. Postgres may hide session state for other roles unless the admin role has `pg_read_all_stats`.
 - `REDIS_URL`: optional. A plaintext `redis://` loopback URL with a database index above zero. Point it at a Redis instance used only for tests, because setup flushes every database it claims.
 - `TEST_DB_DISPOSABLE`: optional. Set exactly `1` only when the entire Postgres server is discarded after the run. Worker teardown skips clone drops; sessions and advisory locks still close. The reusable CI workflow sets it to `1` for its Postgres service container (`postgres: true`). Leave it unset for shared local Postgres so clones do not accumulate. No environment detection is used. If tests run through Turbo strict env mode, include `TEST_DB_DISPOSABLE` in the test task's `env` list so it reaches the harness.
 - `TEST_DB_LANE`: optional. Letters, digits and underscores. Give each concurrent run that shares a template a distinct lane.
@@ -43,69 +44,66 @@ At teardown, test-db logs clone and drop counts and elapsed milliseconds per dat
 
 `unitPreset` runs `*.test.ts` and excludes DB and external tests. `externalPreset` runs `*.external.test.ts` with a 30-second timeout.
 
-## Reset between tests
+## Restore between tests
+
+`resetTestDb(database: WorkerDatabase)` drops the worker copy and recreates it from its migrated template with `STRATEGY file_copy`. Rows, schema changes and sequence values return to the template state. Only a worker descriptor with a matching URL, worker name and database comment can be restored. `TestTargetError` rejects other targets.
+
+Close all test clients before restoring. A connected session fails with `TestDatabaseLeakError`, which names each PID, state and age without SQL or parameters. Restore refuses new connections while checking, never terminates sessions and never retries a leak. This catches idle pools as well as open transactions. The previous database remains available after a leak failure so its owner can close it.
+
+Use the per-test layer with `@effect/vitest` so its pool closes at the end of each test:
 
 ```ts
-import { resetTestDb } from "@dusk/test-db";
-import { Effect } from "effect";
-import { beforeEach } from "vitest";
+import { layer } from "@effect/vitest";
+import { restoredSql } from "@dusk/test-db/sql";
+import { workerLayer } from "@dusk/test-db/worker";
+import { Effect, Layer } from "effect";
+import { SqlClient } from "effect/sql/SqlClient";
 
-beforeEach(() =>
-    Effect.runPromise(
-        resetTestDb({
-            keepTables: ["migration_history"],
-            afterReset: (db) =>
-                db
-                    .query("INSERT INTO public.reference (id) VALUES ('fixed')")
-                    .pipe(Effect.asVoid),
+layer(restoredSql().pipe(Layer.provide(workerLayer)), {
+    buildPerTest: true,
+})("ledger", (it) => {
+    it.effect("reads a clean ledger", () =>
+        Effect.gen(function* () {
+            const sql = yield* SqlClient;
+            yield* sql`SELECT * FROM ledger`;
         }),
-    ),
-);
+    );
+});
 ```
 
-`resetTestDb` truncates every public table except `keepTables`, with `RESTART IDENTITY CASCADE`, in one transaction. `beforeReset` and `afterReset` run inside that transaction, so a failure rolls back all of it. A cascade into a kept table or another schema fails the reset. Deadlocks retry up to three times.
+`restoredSql(world?)` restores first, then provides `SqlClient` through `@dusk/drizzle-effect` with a scoped pool of up to eight connections. Fixtures and application code use that same client. Transactions commit normally; concurrent sessions, locks and isolation retain real Postgres behavior. Never share this layer across tests: `buildPerTest: true` gives each test its own database state and pool lifetime. `sql.db.test.ts` proves clean state across two committing tests.
 
-The reset checks the worker-copy name and the database comment set at creation. On a confirmed worker copy it first waits up to one second for table locks, capped by `lockTimeoutMs`. If it times out, it rolls back, then cancels and terminates the other client sessions on that database. It logs each termination with the PID, state, age in seconds and up to 200 characters of the last query. After the sessions disconnect, it retries with `lockTimeoutMs` (default 15,000). A reset on a plain test database waits `lockTimeoutMs` without signalling sessions.
-
-If cleanup or the retry fails, the lock timeout error reports the open transactions and any cleanup failure. A session `idle in transaction` usually means the product leaked a transaction.
+For plain Vitest, read the descriptor with `readTestWorker`, call `resetTestDb(database)` in `beforeEach`, and close all product pools in `afterEach`. Scope resources within each test rather than retaining them across restores.
 
 ## Scenario templates
 
-A scenario is a seeded world that many tests start from. `restoreScenario` replaces a worker copy with a copy of the scenario's own template, so a test file skips rebuilding the world.
-
 ```ts
-import { restoreScenario, type TestScenario } from "@dusk/test-db";
-import { readTestWorker } from "@dusk/test-db/worker";
-import { Effect } from "effect";
-import { beforeAll } from "vitest";
+import { scenario } from "@dusk/test-db";
+import { restoredSql } from "@dusk/test-db/sql";
 
-const ledgerWorld: TestScenario<AppError> = {
-    name: "ledger",
-    sources: [
-        new URL("../drizzle/meta/_journal.json", import.meta.url),
-        new URL("./worlds/ledger.ts", import.meta.url),
-    ],
-    build: (database) => seedLedger(database.url),
-};
-
-beforeAll(() =>
-    Effect.runPromise(
-        Effect.gen(function* () {
-            const { database } = yield* readTestWorker;
-            yield* restoreScenario(ledgerWorld, database);
-        }),
-    ),
-);
+const ledgerWorld = scenario("ledger", (database) => seedLedger(database.url), {
+    key: migrationFingerprint + seedFingerprint,
+});
+const ledgerSql = restoredSql(ledgerWorld);
 ```
 
-- `build` seeds a fresh copy of the migrated template, once per scenario version. It runs under the template advisory lock in whichever worker restores first. Other workers wait for that lock, then copy. `build` may leave sessions open; they are terminated before the copy becomes a template.
-- `sources` lists files or directories. Their contents, the scenario name and `build`'s source text form a 12-character hash in the template name, `<template>_s_<name>_<hash>`. Changing a migration or seed builds a new template on the next restore and drops that scenario's older templates. List the migration journal and every module the builder imports that shapes the data.
-- Scenario template names longer than 61 bytes use a shortened prefix and a `_test_<prefix hash>_<scenario hash>` suffix. The remaining two bytes fit the `_b` suffix used during the build within Postgres's 63-byte limit.
-- Scenario templates stay between runs and refuse connections. A failed build drops its partial database.
-- A restore terminates every session on the worker copy, drops it and copies the scenario template under the same name, owner and grants. It takes about as long as `CREATE DATABASE`, so restore per file in `beforeAll`, or per test when the world is large.
-- Pools must survive terminated sessions. Give a `pg` `Pool` an `error` listener, because it re-emits errors from idle clients and an unhandled one crashes the worker. The next query opens a fresh session. A client checked out across a restore fails its next query.
-- Keep sessions off the migrated template during the run. Postgres refuses to copy a template that has sessions, after a five-second wait.
-- Tables, sequences, commits and locks behave as on any database: restores copy real data and roll nothing back. Redis is untouched, so keep its reset.
+`scenario(name, build, { key })` defines a seeded template. The caller's key must cover migrations, the builder and every input that shapes its data, because DSP hashes the name and key without reading source files. A changed key creates a new cache entry. Templates remain cached between runs and across other keys. `scenario.db.test.ts` proves one build per key, repeat restores and concurrent workers sharing one build.
+
+`restoreScenario(world, database)` builds a missing template under a maintenance-session advisory lock, then restores the worker. Other builders wait and reuse the completed template. The builder receives a scoped `WorkerDatabase`; every connection it opens must close before it returns. A leaked builder session fails with `TestDatabaseLeakError`, and the partial build is dropped. Completed templates refuse connections.
+
+Names use `<template>_s_<name>_<hash>`, shortened to reserve the `_b` build suffix within Postgres's 63-byte limit. Scenario names contain only letters, digits and underscores. Each worker keeps its own database name, owner and grants after a restore.
+
+## Lock races
+
+`lockWaiters(db, target)` reads blocked session metadata through a scoped `TestPostgres` client acquired with `openPostgres(url)`. Targets select `{ blockerPid }`, `{ advisory: true }`, or `{ relation, tupleMode? }`. Relation targets inspect tuple locks rather than unrelated relation reads. Results contain `pid`, `in_transaction` and total `waiting`; no statement text is read.
+
+`raceWhileLocked({ hold, attempts, waiters, count, timeoutMs? })` starts contenders inside the caller's lock holder, waits until the expected sessions block, releases the holder and joins the contenders. `hold(body)` must release its transaction or lock even if `body` fails. `waiters` returns the matching rows; the default deadline is five seconds. `locks.db.test.ts` proves the observed blocker and completion after release.
+
+## Local Postgres tuning
+
+`tunePostgres(admin)` disables `fsync`, `synchronous_commit` and `full_page_writes` through `ALTER SYSTEM`, then reloads configuration. `admin` is a scoped `TestPostgres` client acquired with `openPostgres(url)`. `dsp-tune-postgres <url>` opens that client for a one-off command. Both validate a loopback PostgreSQL URL with no query or fragment before executing settings; the CLI validates before connecting.
+
+Use this only on a dedicated, disposable development or test server: these settings affect the whole server and remove crash durability. Tuning does not mount tmpfs or restart Postgres. Managed [dev-stack](../dev-stack/README.md) servers start with the same settings in their private data directory.
 
 ## Lower-level API
 
@@ -116,7 +114,7 @@ beforeAll(() =>
 - `redisCommands(url, commands)` runs a batch of commands on one Redis database and closes the connection. It fails with `TestRedisError`.
 - `testResourceCause(cause)` turns an Effect cause into an error for a Promise-based runner hook.
 
-## Dev stack cloning
+## Dev provisioning
 
 `@dusk/test-db/dev` is the lower-level database boundary used by `@dusk/dev-stack`. It validates loopback PostgreSQL and explicit `*_dev_*` database names independently of the test target API. `devDatabase` holds a lane lock, prepares a content-addressed template under the same template lock as tests, and clones it through the worker clone implementation. Its scope drops the lane database and keeps the template cache. Dev copies have a distinct database comment and are not test-worker reset targets. `devRedisCapacity` reads the dedicated Redis database capacity. Products use [dev-stack](../dev-stack/README.md), rather than calling these primitives directly.
 

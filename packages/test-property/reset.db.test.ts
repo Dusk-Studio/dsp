@@ -1,4 +1,5 @@
-import { resetTestDb } from "@dusk/test-db";
+import { openPostgres, resetTestDb } from "@dusk/test-db";
+import { readTestWorker } from "@dusk/test-db/worker";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
 
@@ -12,20 +13,18 @@ it("resets persisted state before every property run", async () => {
             arbitrary: fc.string(),
             numRuns: 4,
             beforeEachRun: () =>
-                resetTestDb({
-                    afterReset: (db) =>
-                        db
-                            .query<{ id: number }>(
+                Effect.gen(function* () {
+                    const { database } = yield* readTestWorker;
+                    yield* resetTestDb(database);
+                    yield* Effect.scoped(
+                        Effect.gen(function* () {
+                            const db = yield* openPostgres(database.url);
+                            const { rows } = yield* db.query<{ id: number }>(
                                 "INSERT INTO public.items (name) VALUES ('fresh') RETURNING id",
-                            )
-                            .pipe(
-                                Effect.tap(({ rows }) =>
-                                    Effect.sync(() => {
-                                        inserts.push(rows[0]!.id);
-                                    }),
-                                ),
-                                Effect.asVoid,
-                            ),
+                            );
+                            for (const row of rows) inserts.push(row.id);
+                        }),
+                    );
                 }),
             predicate: (name) =>
                 Effect.sync(() => {
