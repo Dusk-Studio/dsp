@@ -23,6 +23,9 @@ on:
                 description: Number of parallel browser shards
                 type: number
                 default: 1
+            browser-plan-command:
+                description: Optional Bash command that writes shard case lists to DSP_BROWSER_PLAN_DIR
+                type: string
             browser-build-command:
                 description: Optional Bash command that builds outputs once for all browser shards
                 type: string
@@ -181,9 +184,11 @@ jobs:
                     POSTGRES_USER: ci
                     POSTGRES_PASSWORD: ci-local-only
                     POSTGRES_DB: ci_test
+                    PGDATA: /var/lib/postgresql/data/pgdata
                 ports: &postgres-ports
                     - 127.0.0.1:5432:5432
                 options: &postgres-health >-
+                    --tmpfs /var/lib/postgresql/data
                     --health-cmd "pg_isready -U ci -d ci_test"
                     --health-interval 2s
                     --health-timeout 5s
@@ -198,6 +203,21 @@ jobs:
                     --health-timeout 5s
                     --health-retries 15
         steps: &gate-steps
+            - &tune-postgres
+              name: Tune disposable Postgres
+              if: ${{ inputs.postgres && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              shell: bash
+              # psql runs inside the service container, so the runner image needs no client.
+              env:
+                  POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+              run: |
+                  for statement in \
+                      "ALTER SYSTEM SET fsync = off" \
+                      "ALTER SYSTEM SET synchronous_commit = off" \
+                      "ALTER SYSTEM SET full_page_writes = off" \
+                      "SELECT pg_reload_conf()"; do
+                      docker exec "$POSTGRES_CONTAINER" psql -U ci -d ci_test -v ON_ERROR_STOP=1 -c "$statement"
+                  done
             - name: Validate tool-mode shard counts
               if: ${{ inputs.tool-mode && (inputs.browser-shards != 1 || inputs.unit-shards != 1 || inputs.db-shards != 1) }}
               run: |
@@ -422,12 +442,14 @@ jobs:
         permissions: &read-contents
             contents: read
         runs-on: ${{ inputs.runner }}
-        timeout-minutes: ${{ inputs.browser-build-command != '' && 30 || 360 }}
+        timeout-minutes: ${{ (inputs.browser-build-command != '' || inputs.browser-plan-command != '') && 30 || 360 }}
         env:
             SHARD_COUNT: ${{ inputs.browser-shards }}
-            DSP_CI_AGGREGATE_ONLY: ${{ inputs.browser-build-command == '' && 'true' || '' }}
+            DSP_CI_AGGREGATE_ONLY: ${{ inputs.browser-build-command == '' && inputs.browser-plan-command == '' && 'true' || '' }}
         outputs:
             shards: ${{ steps.shards.outputs.shards }}
+            plan-attempt: ${{ steps.browser-plan.outputs.attempt }}
+            plan-job: ${{ steps.browser-plan.outputs.job }}
             build-attempt: ${{ steps.package.outputs.attempt }}
             build-job: ${{ steps.package.outputs.job }}
         steps:
@@ -448,8 +470,29 @@ jobs:
             - *setup-pnpm
             - *setup-node
             - *setup-bun
-            - if: ${{ inputs.browser-build-command != '' }}
+            - if: ${{ inputs.browser-build-command != '' || inputs.browser-plan-command != '' }}
               run: pnpm install --frozen-lockfile
+            - name: Discover browser cases
+              id: browser-plan
+              if: ${{ inputs.browser-plan-command != '' }}
+              shell: bash
+              env:
+                  PLAN_COMMAND: ${{ inputs.browser-plan-command }}
+                  DSP_BROWSER_PLAN_DIR: .dsp-browser-plan
+                  CI_BROWSER_SHARD_COUNT: ${{ inputs.browser-shards }}
+                  PRODUCER_JOB_ID: ${{ job.check_run_id }}
+              run: |
+                  mkdir "$DSP_BROWSER_PLAN_DIR"
+                  bash -eo pipefail -c "$PLAN_COMMAND"
+                  printf '%s\n' "$(git rev-parse --verify HEAD)" > "$DSP_BROWSER_PLAN_DIR/.commit"
+                  echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+                  echo "job=$PRODUCER_JOB_ID" >> "$GITHUB_OUTPUT"
+            - name: Cache browser plan
+              if: ${{ inputs.browser-plan-command != '' }}
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-plan-${{ job.check_run_id }}
+                  path: .dsp-browser-plan/
             - name: Build and package browser outputs
               id: package
               if: ${{ inputs.browser-build-command != '' }}
@@ -578,6 +621,7 @@ jobs:
         timeout-minutes: 30
         services: *test-services
         steps: &browser-shard-steps
+            - *tune-postgres
             - name: Require the browser build to pass
               if: ${{ inputs.browser-build-command != '' && (needs.plan.result != 'success' || needs.plan.outputs.build-attempt == '') }}
               run: |
@@ -588,6 +632,19 @@ jobs:
             - *setup-pnpm
             - *setup-node
             - *setup-bun
+            - name: Restore browser plan
+              if: ${{ inputs.browser-plan-command != '' }}
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  key: dsp-handoff-${{ github.run_id }}-${{ needs.plan.outputs.plan-attempt }}-browser-plan-${{ needs.plan.outputs.plan-job }}
+                  path: .dsp-browser-plan/
+                  fail-on-cache-miss: true
+            - name: Verify browser plan
+              if: ${{ inputs.browser-plan-command != '' }}
+              shell: bash
+              run: |
+                  [[ "$(cat .dsp-browser-plan/.commit)" == "$(git rev-parse --verify HEAD)" ]]
+                  echo "DSP_BROWSER_PLAN_DIR=$GITHUB_WORKSPACE/.dsp-browser-plan" >> "$GITHUB_ENV"
             - name: Restore browser build
               if: ${{ inputs.browser-build-command != '' }}
               uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -848,6 +905,7 @@ jobs:
         timeout-minutes: 20
         services: *test-services
         steps: &unit-shard-steps
+            - *tune-postgres
             - *checkout
             - *record-test-checkout
             - *setup-pnpm
@@ -1006,6 +1064,7 @@ jobs:
         timeout-minutes: ${{ inputs.db-timeout-minutes }}
         services: *test-services
         steps: &db-shard-steps
+            - *tune-postgres
             - *checkout
             - *record-test-checkout
             - *setup-pnpm
@@ -1074,6 +1133,7 @@ jobs:
                 ports: *redis-ports
                 options: *redis-health
         steps:
+            - *tune-postgres
             - *checkout
             - *record-test-checkout
             - *setup-pnpm
@@ -1119,6 +1179,7 @@ jobs:
             CI_TREE_PROOF: *tree-proof-fallback
         services: *test-services
         steps:
+            - *tune-postgres
             - *checkout
             - *record-test-checkout
             - *setup-pnpm

@@ -1,6 +1,9 @@
 {
     "name": "@dusk/test-reporters",
     "private": true,
+    "bin": {
+        "dsp-prove": "./prove-cli.ts"
+    },
     "type": "module",
     "exports": {
         "./vitest": "./vitest.ts",

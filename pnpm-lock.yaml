@@ -179,6 +179,9 @@ catalogs:
     '@effect/vitest':
       specifier: 4.1.5
       version: 4.1.5
+    '@oxlint/plugins':
+      specifier: 1.93.0
+      version: 1.93.0
     '@playwright/test':
       specifier: ^1.64.0
       version: 1.64.0
@@ -271,6 +274,9 @@ importers:
       '@dusk/test-artifacts':
         specifier: workspace:*
         version: link:packages/test-artifacts
+      '@dusk/test-db':
+        specifier: workspace:*
+        version: link:packages/test-db
       '@dusk/test-reporters':
         specifier: workspace:*
         version: link:packages/test-reporters
@@ -324,9 +330,6 @@ importers:
         specifier: 'catalog:'
         version: 8.23.1
     devDependencies:
-      '@dusk/test-db':
-        specifier: workspace:*
-        version: link:../test-db
       '@types/pg':
         specifier: 'catalog:'
         version: 8.23.1
@@ -346,11 +349,35 @@ importers:
         specifier: 'catalog:'
         version: 5.1.1(@types/node@26.6.4)(@vitest/coverage-v8@5.1.1)(vite@8.3.4(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1))
 
+  packages/observability:
+    devDependencies:
+      '@dusk/test-db':
+        specifier: workspace:*
+        version: link:../test-db
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1)
+      '@typescript/native':
+        specifier: 'catalog:'
+        version: typescript@7.0.2
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.5
+      vite:
+        specifier: 'catalog:'
+        version: 8.3.4(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.1(@types/node@26.6.4)(@vitest/coverage-v8@5.1.1)(vite@8.3.4(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1))
+
   packages/sindri:
     dependencies:
       '@effect/platform-bun':
         specifier: 'catalog:'
         version: 4.1.5(effect@4.1.5)
+      '@oxlint/plugins':
+        specifier: 'catalog:'
+        version: 1.93.0
       effect:
         specifier: 'catalog:'
         version: 4.1.5
@@ -462,6 +489,9 @@ importers:
 
   packages/test-db:
     dependencies:
+      '@dusk/drizzle-effect':
+        specifier: workspace:*
+        version: link:../drizzle-effect
       effect:
         specifier: 'catalog:'
         version: 4.1.5
@@ -469,6 +499,9 @@ importers:
         specifier: 'catalog:'
         version: 8.23.1
     devDependencies:
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1)
       '@types/pg':
         specifier: 'catalog:'
         version: 8.23.1
@@ -487,6 +520,9 @@ importers:
       '@dusk/test-db':
         specifier: workspace:*
         version: link:../test-db
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1)
       '@typescript/native':
         specifier: 'catalog:'
         version: typescript@7.0.2
@@ -1341,6 +1377,10 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [win32]
+
+  '@oxlint/plugins@1.93.0':
+    resolution: {integrity: sha512-bKWQI1g9jn8bWUZsvhbOLfgva576Fbp1KwoTNSUCMdT9tlTAvQS2JkifX1UrhPPdyN4GHvM20HhvIMqqU1yotQ==}
+    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
 
   '@playwright/test@1.64.0':
     resolution: {integrity: sha512-oTN9FNYuN6bqQMwiho6jJKLCG2/QOYCixGXuCjRmzOq23eODeukuY2XiAVoVpAECbuezMt1MHQjAiQxK8F+Y+g==}
@@ -3001,6 +3041,8 @@ snapshots:
 
   '@oxlint/binding-win32-x64-msvc@1.93.0':
     optional: true
+
+  '@oxlint/plugins@1.93.0': {}
 
   '@playwright/test@1.64.0':
     dependencies:

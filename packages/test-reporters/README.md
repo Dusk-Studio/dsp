@@ -129,3 +129,14 @@ Run Playwright with `DUSK_RECORD=1` to film each actor. The browser launches wit
 | `PlaywrightError`         | A wrapped Playwright call failed. `cause` holds the original error.                                                                                                         |
 
 A failure to save a screenshot, trace or clip fails the test with `Could not finish journey capture`.
+
+## Prove a regression test
+
+`dsp-prove` runs each selected test file on the base and the current checkout using Vitest's JSON reporter. It proves a file only when an assertion fails on base and the file passes on head. An empty run, load error or other error does not prove a regression.
+
+```sh
+pnpm exec dsp-prove --base origin/main --pkg @pkg/logic --config vitest.config.ts \
+    --run 'pnpm --filter {pkg} exec vitest run --config {config} {files}'
+```
+
+By default it selects added or modified `*.test.ts` files in `base...HEAD`. Pass files after `--` to select them explicitly. `{files}` is required; `{pkg}` and `{config}` are filled from their matching options. The command must accept Vitest's `--reporter` and `--outputFile` flags and provide dependencies in both checkouts. The temporary base worktree receives only the selected test files. The current checkout, including uncommitted changes, is head. Exit 0 means every file is proven, 3 means at least one cannot run on base, 1 means another verdict failed, and 2 means setup failed.
