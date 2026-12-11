@@ -125,7 +125,7 @@ export function metricLabel(value: string | undefined): string {
 const makeContext = (
     descriptor: OperationDescriptor,
     reserved: ReadonlySet<string>,
-    fields: CompletionFields,
+    completionFields: CompletionFields,
 ): Effect.Effect<OperationContext["Service"]> =>
     Effect.gen(function* () {
         const fields = yield* Ref.make<Record<string, AttributeValue>>({});
@@ -164,7 +164,10 @@ const makeContext = (
                 const summary = yield* Ref.get(fields);
                 const refusedCount = yield* Ref.get(rejected);
                 return refusedCount > 0
-                    ? { ...summary, [fields.rejectedFields]: refusedCount }
+                    ? {
+                          ...summary,
+                          [completionFields.rejectedFields]: refusedCount,
+                      }
                     : summary;
             }),
         });
