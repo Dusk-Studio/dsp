@@ -2,7 +2,7 @@
 
 `@dusk/sindri` runs the product's quality gate: `sindri quality`. It runs the product's own oxfmt, oxlint and Knip config, Sindri's import-graph checks and the product's commands, then applies counted exceptions and reports one result.
 
-Sindri ships no lint rules, formatter settings, Knip config or tsconfig. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the oxfmt, oxlint (with the type-aware backend) and Knip binaries it runs.
+Sindri ships optional lint rules, but no formatter settings, Knip config or tsconfig. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the oxfmt, oxlint (with the type-aware backend) and Knip binaries it runs.
 
 ## Setup
 
@@ -137,6 +137,39 @@ The count must match exactly:
 - Fewer findings reports `sindri/exception-count`. Lower the count in the change that removes findings, and remove a file once it reaches zero.
 
 Sindri skips the count check for a tool that failed in that run.
+
+## Optional oxlint plugin
+
+Enable the rules you need in `.oxlintrc.json`:
+
+```json
+{
+    "jsPlugins": [{ "name": "dusk", "specifier": "@dusk/sindri/oxlint-plugin" }],
+    "rules": {
+        "dusk/prefer-effect-fn": "error",
+        "dusk/no-global-process-runtime": [
+            "error",
+            { "allow": ["apps/*/src/host/**"] }
+        ]
+    }
+}
+```
+
+Paths in options are globs relative to the oxlint working directory. Test rules cover `*.test.*`, `*.spec.*`, and files under `test/`, `tests/`, or `__tests__/`.
+
+- `dusk/prefer-effect-fn`: use `Effect.fn` for reusable functions that return `Effect.gen`.
+- `dusk/prefer-catch-tags`: use `Effect.catchTags` in place of `catchTag`.
+- `dusk/no-global-process-runtime`: keep `Effect.run*` and `ManagedRuntime.make` in paths listed by `allow`.
+- `dusk/no-manual-effect-runtime-in-tests`: use test layers; `ceilings` maps file globs to existing occurrence counts.
+- `dusk/no-wall-clock-in-tests`: use a controlled clock.
+- `dusk/no-real-time-wait-in-tests`: wait for a milestone instead of a real timer.
+- `dusk/no-polling-loop-in-tests`: wait for a signal instead of polling.
+- `dusk/no-test-timeout-or-unreasoned-skip`: remove per-test timeouts and retries; mark skips and focused tests with a `quarantine: <issue>` comment.
+- `dusk/no-test-in-loop`: use `.each` for generated test cases.
+- `dusk/no-dom-test-environment`: configure DOM test environments in the test project.
+- `dusk/require-suppression-reason`: follow lint disables and `@ts-expect-error` with `-- reason`.
+- `dusk/no-raw-insert-outside-persistence-tests`: use the owning workflow; `allow` lists persistence test paths.
+- `dusk/no-vi-mock-own-module`: avoid mocking relative modules; `ownPrefixes` lists package prefixes owned by the project.
 
 ## Lint rules belong to the product
 
