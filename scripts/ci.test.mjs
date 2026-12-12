@@ -58,12 +58,9 @@ await test("fork PRs select jobs without Turbo cache OIDC", () => {
             new RegExp(`^    ${name}:\n(?:^ {8}.*\n|^\n)*`, "m"),
         )?.[0] ?? "";
     const policy =
-        /\(inputs\.turbo-remote-cache && \(github\.event_name == 'push' \|\| github\.event_name == 'schedule' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u;
+        /\(inputs\.turbo-remote-cache && \(github\.event_name == 'push' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u;
     assert.doesNotMatch(workflow, /^ {4}cache-mode:/mu);
-    assert.match(
-        job("gate"),
-        /DSP_TURBO_CACHE=.*'schedule' && 'local:,remote:w'/u,
-    );
+    assert.match(job("gate"), /DSP_TURBO_CACHE='local:rw,remote:rw'/u);
     for (const name of [
         "gate",
         "db",
@@ -337,7 +334,6 @@ await test("tree-proof fallback env belongs only to test jobs", () => {
         ["push", false, false, ""],
         ["push", true, true, ""],
         ["pull_request", true, false, ""],
-        ["schedule", true, false, ""],
     ]) {
         assert.equal(
             runInNewContext(expression, {

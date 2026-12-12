@@ -164,8 +164,8 @@ jobs:
 
     gate:
         needs: tree-proof
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 && 'gate (uncached job)' || 'gate' }}
-        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (!(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) || inputs.unit-shards != 1) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 && 'gate (uncached job)' || 'gate' }}
+        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (!(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) || inputs.unit-shards != 1) }}
         permissions:
             contents: read
             pull-requests: read
@@ -177,9 +177,9 @@ jobs:
         env: &gate-env
             CI_TREE_PROOF: &tree-proof-fallback ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'push' && 'rejected' || '' }}
             CI_UNIT_SHARDED: ${{ inputs.unit-shards > 1 && '1' || '' }}
-        services: &test-services
+        services: &tool-mode-services
             postgres:
-                image: ${{ inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
+                image: ${{ inputs.tool-mode && inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
                 env: &postgres-env
                     POSTGRES_USER: ci
                     POSTGRES_PASSWORD: ci-local-only
@@ -194,7 +194,7 @@ jobs:
                     --health-timeout 5s
                     --health-retries 15
             redis:
-                image: ${{ inputs.postgres && 'redis:7' || '' }}
+                image: ${{ inputs.tool-mode && inputs.postgres && 'redis:7' || '' }}
                 ports: &redis-ports
                     - 127.0.0.1:6379:6379
                 options: &redis-health >-
@@ -203,14 +203,13 @@ jobs:
                     --health-timeout 5s
                     --health-retries 15
         steps: &gate-steps
-            - &tune-postgres
-              name: Tune disposable Postgres
-              if: ${{ inputs.postgres && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+            - name: Tune disposable Postgres
+              if: ${{ inputs.tool-mode && inputs.postgres && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
               shell: bash
               # psql runs inside the service container, so the runner image needs no client.
               env:
                   POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-              run: |
+              run: &tune-postgres-run |
                   for statement in \
                       "ALTER SYSTEM SET fsync = off" \
                       "ALTER SYSTEM SET synchronous_commit = off" \
@@ -228,7 +227,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
                   submodules: recursive
-                  fetch-depth: 0
+                  fetch-depth: ${{ github.event_name == 'pull_request' && '0' || 2 }}
                   persist-credentials: false
             - &record-test-checkout
               name: Record test checkout
@@ -373,7 +372,7 @@ jobs:
                       for key in "${!credentials[@]}"; do
                           export "DSP_$key=${credentials[$key]}"
                       done
-                      export DSP_TURBO_CACHE='${{ github.event_name == 'schedule' && 'local:,remote:w' || 'local:rw,remote:rw' }}'
+                      export DSP_TURBO_CACHE='local:rw,remote:rw'
                       export DSP_CI_TEST_RUNTIME="$runtime"
                   fi
                   if [[ "${DSP_CI_CACHED_TOOL_MODE:-}" == true ]]; then
@@ -422,9 +421,9 @@ jobs:
                   fi
 
     gate-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 && 'gate' || 'gate (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 && 'gate' || 'gate (cached job)' }}
         needs: tree-proof
-        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 }}
+        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 }}
         permissions: &cache-permissions
             contents: read
             id-token: write
@@ -432,13 +431,13 @@ jobs:
         timeout-minutes: ${{ inputs.tool-mode && inputs.db-timeout-minutes || 20 }}
         outputs: *gate-test-evidence
         env: *gate-env
-        services: *test-services
+        services: *tool-mode-services
         steps: *gate-steps
 
     plan:
         name: browser plan
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
         permissions: &read-contents
             contents: read
         runs-on: ${{ inputs.runner }}
@@ -604,9 +603,9 @@ jobs:
 
     # A matrix emitted before a failed build lets each shard report the build failure.
     browser-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser-shard (uncached job)' || format('browser-shard ({0})', matrix.shard) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser-shard (uncached job)' || format('browser-shard ({0})', matrix.shard) }}
         needs: plan
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *read-contents
         strategy: &browser-strategy
             fail-fast: false
@@ -619,9 +618,24 @@ jobs:
             DSP_CI_TEST_KIND: browser
         runs-on: ${{ inputs.runner }}
         timeout-minutes: 30
-        services: *test-services
+        services: &test-services
+            postgres:
+                image: ${{ inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
+                env: *postgres-env
+                ports: *postgres-ports
+                options: *postgres-health
+            redis:
+                image: ${{ inputs.postgres && 'redis:7' || '' }}
+                ports: *redis-ports
+                options: *redis-health
         steps: &browser-shard-steps
-            - *tune-postgres
+            - &tune-postgres
+              name: Tune disposable Postgres
+              if: ${{ inputs.postgres && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              shell: bash
+              env:
+                  POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+              run: *tune-postgres-run
             - name: Require the browser build to pass
               if: ${{ inputs.browser-build-command != '' && (needs.plan.result != 'success' || needs.plan.outputs.build-attempt == '') }}
               run: |
@@ -730,9 +744,9 @@ jobs:
                   path: ci-reports/browser-blob/
 
     browser-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
         needs: plan
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *cache-permissions
         strategy: *browser-strategy
         env: *browser-shard-env
@@ -752,18 +766,18 @@ jobs:
         outputs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
-            DSP_CI_AGGREGATE_ONLY: ${{ ((github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty')) && 'true' || '' }}
+            DSP_CI_AGGREGATE_ONLY: ${{ ((!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty')) && 'true' || '' }}
             DSP_CI_SHARDS: ${{ needs.plan.outputs.shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: browser-blob
             DSP_CI_TEST_KIND: browser
-            DSP_CI_REPORT_DIR: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && 'ci-reports/browser-blob' || '' }}
+            DSP_CI_REPORT_DIR: ${{ ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && 'ci-reports/browser-blob' || '' }}
             DSP_CI_SHARD_RESULT: ${{ needs.browser-shard-cache.result != 'skipped' && needs.browser-shard-cache.result || needs.browser-shard.result }}
             DSP_CI_FLATTEN_REPORTS: "1"
         runs-on: ${{ inputs.runner }}
         timeout-minutes: 20
         steps:
             - name: Summarize the empty browser plan
-              if: ${{ (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty') }}
+              if: ${{ (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty') }}
               run: echo 'The caller plan selected no browser tests.' >> "$GITHUB_STEP_SUMMARY"
             - *checkout
             - *setup-pnpm
@@ -887,9 +901,9 @@ jobs:
             - *plan-shards
 
     unit-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
         needs: unit-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards > 1 }}
         permissions: *read-contents
         strategy: &unit-strategy
             fail-fast: false
@@ -903,9 +917,7 @@ jobs:
             DSP_CI_TEST_KIND: unit
         runs-on: ${{ inputs.runner }}
         timeout-minutes: 20
-        services: *test-services
         steps: &unit-shard-steps
-            - *tune-postgres
             - *checkout
             - *record-test-checkout
             - *setup-pnpm
@@ -947,15 +959,14 @@ jobs:
                   path: ${{ env.DSP_CI_REPORT_DIR }}/
 
     unit-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
         needs: unit-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards > 1 }}
         permissions: *cache-permissions
         strategy: *unit-strategy
         env: *unit-shard-env
         runs-on: ${{ inputs.runner }}
         timeout-minutes: 20
-        services: *test-services
         steps: *unit-shard-steps
 
     unit:
@@ -1035,7 +1046,7 @@ jobs:
     db-plan:
         name: db plan
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.db-shards != 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.db-shards != 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *read-contents
         runs-on: ${{ inputs.runner }}
         env:
@@ -1046,9 +1057,9 @@ jobs:
             - *plan-shards
 
     db-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'db-shard (uncached job)' || format('db-shard ({0})', matrix.shard) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'db-shard (uncached job)' || format('db-shard ({0})', matrix.shard) }}
         needs: db-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 }}
         permissions: *read-contents
         strategy: &db-strategy
             fail-fast: false
@@ -1090,9 +1101,9 @@ jobs:
             - *upload-shard-results
 
     db-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('db-shard ({0})', matrix.shard) || 'db-shard (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('db-shard ({0})', matrix.shard) || 'db-shard (cached job)' }}
         needs: db-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 }}
         permissions: *cache-permissions
         strategy: *db-strategy
         env: *db-shard-env
@@ -1115,21 +1126,21 @@ jobs:
                     needs.db-cache.outputs.tested-commit || '' }}
         env:
             CI_TREE_PROOF: *tree-proof-fallback
-            DSP_CI_AGGREGATE_ONLY: ${{ (inputs.db-shards != 1 || (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && 'true' || '' }}
+            DSP_CI_AGGREGATE_ONLY: ${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && 'true' || '' }}
             DSP_CI_SHARDS: ${{ needs.db-plan.outputs.shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: db-results
-            DSP_CI_REPORT_DIR: ${{ inputs.db-shards != 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && 'ci-reports/db' || '' }}
+            DSP_CI_REPORT_DIR: ${{ inputs.db-shards != 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && 'ci-reports/db' || '' }}
             DSP_CI_TEST_KIND: db
             DSP_CI_TEST_LABEL: DB
             DSP_CI_SHARD_RESULT: ${{ needs.db-shard-cache.result != 'skipped' && needs.db-shard-cache.result || needs.db-shard.result }}
         services:
             postgres:
-                image: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result == 'skipped' && inputs.db-shards == 1 && inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
+                image: ${{ ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result == 'skipped' && inputs.db-shards == 1 && inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
                 env: *postgres-env
                 ports: *postgres-ports
                 options: *postgres-health
             redis:
-                image: ${{ (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result == 'skipped' && inputs.db-shards == 1 && inputs.postgres && 'redis:7' || '' }}
+                image: ${{ ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result == 'skipped' && inputs.db-shards == 1 && inputs.postgres && 'redis:7' || '' }}
                 ports: *redis-ports
                 options: *redis-health
         steps:
@@ -1140,10 +1151,10 @@ jobs:
             - *setup-node
             - *setup-bun
             - name: Summarize the empty DB plan
-              if: ${{ (github.event_name != 'schedule' && !(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') }}
+              if: ${{ (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') }}
               run: echo 'The caller plan selected no database tests.' >> "$GITHUB_STEP_SUMMARY"
             - name: Require cached DB job to pass
-              if: ${{ !cancelled() && inputs.db-shards == 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result != 'skipped' && needs.db-cache.result != 'success' }}
+              if: ${{ !cancelled() && inputs.db-shards == 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && needs.db-cache.result != 'skipped' && needs.db-cache.result != 'success' }}
               run: |
                   echo '::error::The DB job did not pass.'
                   exit 1
@@ -1169,7 +1180,7 @@ jobs:
     db-cache:
         name: db tests with Turbo cache
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards == 1 && (github.event_name == 'schedule' || (github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards == 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *cache-permissions
         outputs:
             tested-commit: ${{ steps.db-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
@@ -1303,7 +1314,7 @@ jobs:
         if: >-
             ${{ !cancelled() && inputs.submit-mimir-results &&
                 (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-                (github.repository != 'Dusk-Studio/dsp' || ((github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main')) }}
+                (github.repository != 'Dusk-Studio/dsp' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         permissions:
             actions: read
             contents: read
