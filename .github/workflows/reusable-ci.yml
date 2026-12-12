@@ -227,7 +227,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
                   submodules: recursive
-                  fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 2 }}
+                  fetch-depth: ${{ github.event_name == 'pull_request' && '0' || 2 }}
                   persist-credentials: false
             - &record-test-checkout
               name: Record test checkout
