@@ -32,16 +32,18 @@ root to refresh workspace bin links.
 Full suites belong in CI.
 
 Jobs share three slots per host user under `${XDG_CACHE_HOME:-~/.cache}/dsp-heavy/slot-<i>`.
-Keep the same cache directory, `DSP_HEAVY_SLOTS` and `DSP_HEAVY_REPO_SLOTS`
-across callers. Set `DSP_HEAVY_SLOTS` to a positive integer to change the host cap,
-or `0` for unlimited. Each repo also has a cap: `DSP_HEAVY_REPO_SLOTS`, a positive
+Keep the same cache directory across callers. Set the host cap once by writing a
+positive integer to `${XDG_CACHE_HOME:-~/.cache}/dsp-heavy/slots`; when absent,
+it defaults to three. Every caller scans the same host pool. `DSP_HEAVY_SLOTS`
+can lower the caller's repo cap; `0` leaves it at the repo cap. Each repo also has
+a cap: `DSP_HEAVY_REPO_SLOTS`, a positive
 integer that defaults to `max(1, total slots - 1)`. With three host slots, one repo
 can hold two, so another repo can use the third. Repo identity is the absolute Git
 common directory; linked worktrees share a cap. Outside Git, identity is the cwd.
 Repo locks live under `dsp-heavy/repos/<sha256-of-repo-id>/slot-<i>`. Jobs acquire a
 repo slot before a host slot and hold both for the command lifetime.
 With `CI=true`, unset or empty means unlimited; an explicit positive count still
-limits CI. Unlimited runs bypass both caps. Slots use Linux `flock` and Bash >=5.1.
+limits CI through the shared host pool. CI unlimited runs bypass both caps. Slots use Linux `flock` and Bash >=5.1.
 A waiting job names the repo cap or global pool and reports that pool's holders
 once, then blocks without polling. Slot files hold best-effort PID and command
 info, not ownership. The wrapper alone holds the lock descriptors, forwards signals,
