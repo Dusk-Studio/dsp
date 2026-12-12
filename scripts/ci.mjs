@@ -349,7 +349,7 @@ if (job === "browser") {
         ) {
             throw new Error("DSP requires the disposable CI Postgres service");
         }
-        {
+        if (job === "db") {
             const databaseStatus = run(
                 "createdb",
                 "--maintenance-db",
