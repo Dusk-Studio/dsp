@@ -634,3 +634,46 @@ test("an interrupted transaction rolls back and the same connection handles a la
             ).rows,
         ).toEqual([{ id: 52 }]);
     }));
+
+test("owned pool finalizer waits for connected clients to finish closing before returning", async () => {
+    const events: string[] = [];
+    class DelayedEndClient extends Client {
+        override end(): Promise<void>;
+        override end(callback: (err: Error) => void): void;
+        override end(callback?: (err: Error) => void): Promise<void> | void {
+            if (callback) {
+                setTimeout(() => {
+                    super.end((err) => {
+                        events.push("client.end");
+                        callback(err);
+                    });
+                }, 30);
+                return;
+            }
+            return new Promise<void>((resolve, reject) => {
+                setTimeout(() => {
+                    super.end((err) => {
+                        events.push("client.end");
+                        if (err) reject(err);
+                        else resolve();
+                    });
+                }, 30);
+            });
+        }
+    }
+    const runtime = ManagedRuntime.make(
+        layer({
+            pool: {
+                connectionString: Effect.runSync(readTestWorker).database.url,
+                max: 1,
+                Client: DelayedEndClient,
+            },
+        }),
+    );
+    await runtime.runPromise(
+        Effect.flatMap(SqlClientTag, (sql) => sql`SELECT 1 AS ok`),
+    );
+    await runtime.dispose();
+    events.push("disposed");
+    expect(events).toEqual(["client.end", "disposed"]);
+});
