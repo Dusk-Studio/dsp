@@ -1,5 +1,5 @@
-import { Data, Effect, Redacted } from "effect";
-import { Client, type QueryResultRow } from "pg";
+import { Data, Effect, Redacted, Semaphore } from "effect";
+import { Client, type QueryResult, type QueryResultRow } from "pg";
 
 export class TestPostgresError extends Data.TaggedError("TestPostgresError")<{
     message: string;
@@ -49,12 +49,57 @@ export const openPostgres = Effect.fnUntraced(function* (url: string) {
             postgres("PostgreSQL disconnect", () => db.end()).pipe(Effect.orDie),
     );
     yield* postgres("PostgreSQL connect", () => client.connect());
+    const { rows } = yield* postgres("PostgreSQL backend PID", () =>
+        client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid"),
+    );
+    const pid = rows[0]?.pid;
+    if (pid === undefined)
+        return yield* postgresError("PostgreSQL backend PID", "Missing PID");
+    const queries = yield* Semaphore.make(1);
     return {
         url,
         query<Row extends QueryResultRow>(sql: string, params?: unknown[]) {
-            return postgres("PostgreSQL query", () =>
-                client.query<Row>(sql, params),
-            );
+            return Effect.callback<QueryResult<Row>, TestPostgresError>(
+                (resume) => {
+                    let query: Promise<QueryResult<Row>>;
+                    try {
+                        query = client.query<Row>(sql, params);
+                    } catch (cause) {
+                        resume(
+                            Effect.fail(postgresError("PostgreSQL query", cause)),
+                        );
+                        return;
+                    }
+                    const settled = query.then(
+                        (result) => resume(Effect.succeed(result)),
+                        (cause: unknown) =>
+                            resume(
+                                Effect.fail(
+                                    postgresError("PostgreSQL query", cause),
+                                ),
+                            ),
+                    );
+                    // Closing a socket does not stop a backend waiting for a lock.
+                    // Await cancellation before disconnecting when the backend is reachable.
+                    return postgres("PostgreSQL query cancellation", async () => {
+                        const canceller = new Client({
+                            connectionString: url,
+                            connectionTimeoutMillis: 10_000,
+                        });
+                        canceller.on("error", () => {});
+                        try {
+                            await canceller.connect();
+                            await canceller.query(
+                                "SELECT pg_cancel_backend($1)",
+                                [pid],
+                            );
+                            await settled;
+                        } finally {
+                            await canceller.end();
+                        }
+                    }).pipe(Effect.ignore);
+                },
+            ).pipe(queries.withPermits(1));
         },
     };
 });

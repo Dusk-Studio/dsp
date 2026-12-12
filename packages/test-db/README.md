@@ -97,6 +97,8 @@ Names use `<template>_s_<name>_<hash>`, shortened to reserve the `_b` build suff
 
 `lockWaiters(db, target)` reads blocked session metadata through a scoped `TestPostgres` client acquired with `openPostgres(url)`. Targets select `{ blockerPid }`, `{ advisory: true }`, or `{ relation, tupleMode? }`. Relation targets inspect tuple locks rather than unrelated relation reads. Results contain `pid`, `in_transaction` and total `waiting`; no statement text is read.
 
+`openPostgres` reads its backend PID once at connection time. Queries share one interruptible permit per client, held through execution and cancellation cleanup. Interrupting a query waiting for the permit never submits it to Postgres. Interrupting a running query attempts to cancel the backend statement through a short-lived connection. After a successful cancel, it waits for the query to settle before interruption returns and the scope closes the client, so a blocked advisory-lock statement leaves no waiting lock. If the cancellation connection or command fails, interruption completes without waiting for the query, and the scope closes the client's socket.
+
 `raceWhileLocked({ hold, attempts, waiters, count, timeoutMs? })` starts contenders inside the caller's lock holder, waits until the expected sessions block, releases the holder and joins the contenders. `hold(body)` must release its transaction or lock even if `body` fails. `waiters` returns the matching rows; the default deadline is five seconds. `locks.db.test.ts` proves the observed blocker and completion after release.
 
 ## Local Postgres tuning
