@@ -80,7 +80,7 @@ CI scope comes from changed paths. `scripts/ci.mjs` runs affected test packages,
 
 Use the primary `ci.yml` workflow on `[opened, synchronize, reopened, ready_for_review]` and pushes to integration branches. DSP calls its reusable workflow from the same commit; product callers pin it to the DSP submodule commit. Fork PRs never receive Turbo cache credentials.
 
-Tool repos set `tool-mode: true` and supply `pnpm ci:gate` and `pnpm ci:db`. Tool mode runs one gate job and Mimir submission. Product mode has gate, DB, browser and unit shards (running in parallel with gate even when `unit-shards` is 1). Preserve the existing shard and cache contracts when changing their selection.
+Tool repos set `tool-mode: true` and supply `pnpm ci:gate` and `pnpm ci:db`. Tool mode runs one gate job and Mimir submission. Product mode has gate, DB, browser and unit shards (running in parallel with gate even when `unit-shards` is 1). Preserve the shard and cache contracts when changing their selection.
 
 DSP allows `pull_request_target` only for `.github/workflows/pr-size.yml` through
 the repository Actions policy in `.github/actions-policies/pr-size.json`. GitHub

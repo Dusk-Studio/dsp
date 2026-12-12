@@ -23,14 +23,12 @@ never inherit the lock. The slot frees when the command exits or the wrapper die
 
 ## What to test
 
-The [test-signal check](checks/test-signal.md) applies this section to added or expanded tests.
-
 - Name the behavior and a plausible edit that would break it, because a test of types, static copy or a mock's plumbing can pass while the behavior fails.
 - Run a focused test for new or changed backend behavior, because a code walk cannot prove the outcome through the owning interface.
 - Extend an existing case, assertion or table when it can express the failure, because another test entry repeats setup. Use the lowest layer that can fail on the regression, because repeating the same rule in wrappers adds little signal.
 - Use pure tests for calculations and transition rules, a real database for constraints and transactions, and a real browser when user-visible behavior needs browser input, layout or a real session, because each boundary exposes failures the layer below cannot see.
 - For a logic, data or protocol bug, see the focused test fail before the fix, because a green run alone cannot show the test detects the regression. Use before and after captures for a purely visual change, because the changed appearance is the evidence.
-- Ask for a missing test only when you can name the setup, action and assertion that would catch a plausible regression, because a coverage count cannot specify the behavior. The general review owns that request.
+- Ask for a missing test only when you can name the setup, action and assertion that would catch a plausible regression, because a coverage count cannot specify the behavior.
 
 ### What to cut
 

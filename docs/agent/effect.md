@@ -2,8 +2,6 @@
 
 ## Service boundaries
 
-The [effect-services check](checks/effect-services.md) reviews this section.
-
 ### Dependencies and execution
 
 - Use a small service tag for each infrastructure capability and require only the services an operation uses, because a dependency bag hides what the operation can touch. Pass business inputs explicitly and read authenticated request context from the service established by the entry point.

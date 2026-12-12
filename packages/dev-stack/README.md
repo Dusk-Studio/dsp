@@ -50,7 +50,7 @@ export default {
 } satisfies DevStackConfig;
 ```
 
-List every file that shapes the migrated, seeded template in `templateSources`, including migration and seed code. Contents determine the template cache key. Preparation runs under the existing test-db template advisory lock. Each lane clones that template through test-db's clone code. Keep the template free of lane credentials: `seed(lane)` creates its generated owner after the app becomes ready. `lane.credential` has a generated email, a random password and a string record for enrollment data such as a TOTP key. The hook may update that record; the supervisor persists it after successful seeding.
+List every file that shapes the migrated, seeded template in `templateSources`, including migration and seed code. Contents determine the template cache key. Preparation runs under the test-db template advisory lock. Each lane clones that template through test-db's clone code. Keep the template free of lane credentials: `seed(lane)` creates its generated owner after the app becomes ready. `lane.credential` has a generated email, a random password and a string record for enrollment data such as a TOTP key. The hook may update that record; the supervisor persists it after successful seeding.
 
 `DATABASE_URL` and `REDIS_URL` always override both Heim's values and `env(lane)`. All product processes inherit `heim env run <project>/dev`, then the lane overrides. Pass allocated ports explicitly to dev servers and use strict port binding. Run commands directly, or declare every required key in Turbo's strict environment lists. Disable external writers such as email and GitHub recovery through the product's config when the lane should stay local.
 
