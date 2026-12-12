@@ -1,13 +1,11 @@
 # Drizzle and Postgres
 
-The [drizzle-persistence check](checks/drizzle-persistence.md) reviews this page.
-
 ## Durable invariants
 
 ### Put invariants in the schema
 
 - Give a durable fact one authoritative record. Derive summaries on read or update the projection in the source transaction, because independent writes can disagree. Use a pointer or a partial unique constraint when exactly one row may be current.
-- Put same-tenant and same-aggregate references in composite foreign keys backed by unique targets, because a filter in one caller cannot protect every write. Keep [authority checks](review.md#server-boundaries) on reads and writes, because the constraint only protects the relationship.
+- Put same-tenant and same-aggregate references in composite foreign keys backed by unique targets, because a filter in one caller cannot protect every write. Keep authority checks on reads and writes, because the constraint only protects the relationship.
 
 - Use canonical eligible records for reference-backed values and validate the selected key on the server, because free text can break joins and a picker cannot enforce eligibility.
 
@@ -161,7 +159,7 @@ await tx
 
 ### The tenant scope on every query
 
-Filter by the tenant on every query that touches tenant data, joins and subqueries included, because an ID alone reaches another tenant's row. The [server boundaries](review.md#server-boundaries) cover authority on top of this filter.
+Filter by the tenant on every query that touches tenant data, joins and subqueries included, because an ID alone reaches another tenant's row. Server authority checks apply on top of this filter.
 
 ```ts
 // ✗ any tenant's invoice with this id

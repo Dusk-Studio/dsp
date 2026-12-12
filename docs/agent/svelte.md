@@ -2,8 +2,6 @@
 
 ## State ownership
 
-The [svelte-state check](checks/svelte-state.md) reviews this section.
-
 ### Match the owner to the lifetime
 
 - Keep URL scope, initial server load and page composition in the route, because the route owns when they change. Keep disposable state such as focus or a local toggle in its component, because it can reset on remount.
