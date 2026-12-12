@@ -1,4 +1,4 @@
-import { Data, Effect, Redacted } from "effect";
+import { Data, Effect, Redacted, Semaphore } from "effect";
 import { Client, type QueryResult, type QueryResultRow } from "pg";
 
 export class TestPostgresError extends Data.TaggedError("TestPostgresError")<{
@@ -55,6 +55,7 @@ export const openPostgres = Effect.fnUntraced(function* (url: string) {
     const pid = rows[0]?.pid;
     if (pid === undefined)
         return yield* postgresError("PostgreSQL backend PID", "Missing PID");
+    const queries = yield* Semaphore.make(1);
     return {
         url,
         query<Row extends QueryResultRow>(sql: string, params?: unknown[]) {
@@ -98,7 +99,7 @@ export const openPostgres = Effect.fnUntraced(function* (url: string) {
                         }
                     }).pipe(Effect.ignore);
                 },
-            );
+            ).pipe(queries.withPermits(1));
         },
     };
 });
