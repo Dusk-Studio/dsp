@@ -108,7 +108,7 @@ export function layer(
             const pool =
                 "connect" in configuredPool
                     ? configuredPool
-                    : yield* Effect.acquireRelease(
+                    : (yield* Effect.acquireRelease(
                           Effect.try({
                               try: () => {
                                   const owned = new Pool({
@@ -122,8 +122,22 @@ export function layer(
                                             )
                                           : acquireMs,
                                   });
+                                  const liveClients = new Set<Promise<void>>();
+                                  owned.on("connect", (client) => {
+                                      let settled = false;
+                                      const closed = new Promise<void>(
+                                          (resolve) => {
+                                              client.once("end", () => {
+                                                  settled = true;
+                                                  liveClients.delete(closed);
+                                                  resolve();
+                                              });
+                                          },
+                                      );
+                                      if (!settled) liveClients.add(closed);
+                                  });
                                   owned.on("error", () => {}); // The pool removes failed idle clients.
-                                  return owned;
+                                  return { owned, liveClients };
                               },
                               catch: (cause) =>
                                   connectionError(
@@ -131,13 +145,18 @@ export function layer(
                                       "Failed to create PostgreSQL pool",
                                   ),
                           }),
-                          (owned) =>
-                              Effect.tryPromise(() => owned.end()).pipe(
+                          ({ owned, liveClients }) =>
+                              Effect.tryPromise(async () => {
+                                  await owned.end();
+                                  // pg-pool@3 resolves pool.end() before individual
+                                  // client sockets finish closing on Postgres.
+                                  await Promise.all(liveClients);
+                              }).pipe(
                                   Effect.interruptible,
                                   Effect.timeoutOption(cleanupMs),
                                   Effect.ignore,
                               ),
-                      );
+                      )).owned;
             const connectMs = pool.options.connectionTimeoutMillis;
             if (!validTimeout(connectMs) || connectMs > acquireMs)
                 return yield* connectionError(
