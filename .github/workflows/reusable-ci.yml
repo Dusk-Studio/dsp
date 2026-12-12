@@ -177,9 +177,9 @@ jobs:
         env: &gate-env
             CI_TREE_PROOF: &tree-proof-fallback ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'push' && 'rejected' || '' }}
             CI_UNIT_SHARDED: ${{ inputs.unit-shards > 1 && '1' || '' }}
-        services: &test-services
+        services: &tool-mode-services
             postgres:
-                image: ${{ inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
+                image: ${{ inputs.tool-mode && inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
                 env: &postgres-env
                     POSTGRES_USER: ci
                     POSTGRES_PASSWORD: ci-local-only
@@ -194,7 +194,7 @@ jobs:
                     --health-timeout 5s
                     --health-retries 15
             redis:
-                image: ${{ inputs.postgres && 'redis:7' || '' }}
+                image: ${{ inputs.tool-mode && inputs.postgres && 'redis:7' || '' }}
                 ports: &redis-ports
                     - 127.0.0.1:6379:6379
                 options: &redis-health >-
@@ -203,14 +203,13 @@ jobs:
                     --health-timeout 5s
                     --health-retries 15
         steps: &gate-steps
-            - &tune-postgres
-              name: Tune disposable Postgres
-              if: ${{ inputs.postgres && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+            - name: Tune disposable Postgres
+              if: ${{ inputs.tool-mode && inputs.postgres && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
               shell: bash
               # psql runs inside the service container, so the runner image needs no client.
               env:
                   POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-              run: |
+              run: &tune-postgres-run |
                   for statement in \
                       "ALTER SYSTEM SET fsync = off" \
                       "ALTER SYSTEM SET synchronous_commit = off" \
@@ -228,7 +227,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
                   submodules: recursive
-                  fetch-depth: 0
+                  fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 2 }}
                   persist-credentials: false
             - &record-test-checkout
               name: Record test checkout
@@ -432,7 +431,7 @@ jobs:
         timeout-minutes: ${{ inputs.tool-mode && inputs.db-timeout-minutes || 20 }}
         outputs: *gate-test-evidence
         env: *gate-env
-        services: *test-services
+        services: *tool-mode-services
         steps: *gate-steps
 
     plan:
@@ -619,9 +618,24 @@ jobs:
             DSP_CI_TEST_KIND: browser
         runs-on: ${{ inputs.runner }}
         timeout-minutes: 30
-        services: *test-services
+        services: &test-services
+            postgres:
+                image: ${{ inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
+                env: *postgres-env
+                ports: *postgres-ports
+                options: *postgres-health
+            redis:
+                image: ${{ inputs.postgres && 'redis:7' || '' }}
+                ports: *redis-ports
+                options: *redis-health
         steps: &browser-shard-steps
-            - *tune-postgres
+            - &tune-postgres
+              name: Tune disposable Postgres
+              if: ${{ inputs.postgres && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              shell: bash
+              env:
+                  POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+              run: *tune-postgres-run
             - name: Require the browser build to pass
               if: ${{ inputs.browser-build-command != '' && (needs.plan.result != 'success' || needs.plan.outputs.build-attempt == '') }}
               run: |
@@ -903,9 +917,7 @@ jobs:
             DSP_CI_TEST_KIND: unit
         runs-on: ${{ inputs.runner }}
         timeout-minutes: 20
-        services: *test-services
         steps: &unit-shard-steps
-            - *tune-postgres
             - *checkout
             - *record-test-checkout
             - *setup-pnpm
@@ -955,7 +967,6 @@ jobs:
         env: *unit-shard-env
         runs-on: ${{ inputs.runner }}
         timeout-minutes: 20
-        services: *test-services
         steps: *unit-shard-steps
 
     unit:
