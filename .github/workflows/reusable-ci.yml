@@ -164,8 +164,8 @@ jobs:
 
     gate:
         needs: tree-proof
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 && 'gate (uncached job)' || 'gate' }}
-        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (!(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) || inputs.unit-shards != 1) }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'gate (uncached job)' || 'gate' }}
+        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions:
             contents: read
             pull-requests: read
@@ -176,7 +176,7 @@ jobs:
         # These test jobs only run when tree-proof reuse did not complete.
         env: &gate-env
             CI_TREE_PROOF: &tree-proof-fallback ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'push' && 'rejected' || '' }}
-            CI_UNIT_SHARDED: ${{ inputs.unit-shards > 1 && '1' || '' }}
+            CI_UNIT_SHARDED: ${{ !inputs.tool-mode && '1' || '' }}
         services: &tool-mode-services
             postgres:
                 image: ${{ inputs.tool-mode && inputs.postgres && (inputs.postgres-image || 'postgres:18') || '' }}
@@ -421,9 +421,9 @@ jobs:
                   fi
 
     gate-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 && 'gate' || 'gate (cached job)' }}
+        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'gate' || 'gate (cached job)' }}
         needs: tree-proof
-        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards == 1 }}
+        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: &cache-permissions
             contents: read
             id-token: write
@@ -890,7 +890,7 @@ jobs:
     unit-plan:
         name: unit plan
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.unit-shards != 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
         permissions: *read-contents
         runs-on: ${{ inputs.runner }}
         env:
@@ -903,7 +903,7 @@ jobs:
     unit-shard:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
         needs: unit-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *read-contents
         strategy: &unit-strategy
             fail-fast: false
@@ -961,7 +961,7 @@ jobs:
     unit-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
         needs: unit-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.unit-shards > 1 }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *cache-permissions
         strategy: *unit-strategy
         env: *unit-shard-env
@@ -972,7 +972,7 @@ jobs:
     unit:
         name: unit
         needs: [tree-proof, unit-plan, unit-shard, unit-shard-cache]
-        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.unit-shards != 1 }}
+        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
         permissions: &read-handoffs
             actions: read
             contents: read
@@ -1222,7 +1222,7 @@ jobs:
                 (needs.gate-cache.result == 'success' || needs.gate.result == 'success') &&
                 inputs.db-selection != 'empty' && inputs.browser-selection != 'empty' &&
                 needs.db.result == 'success' &&
-                (inputs.unit-shards == 1 || needs.unit.result == 'success') &&
+                needs.unit.result == 'success' &&
                 needs.browser.result == 'success' }}
         permissions: *read-contents
         runs-on: ${{ inputs.runner }}
@@ -1248,7 +1248,7 @@ jobs:
                   PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
                   GATE_TESTED_COMMIT: ${{ needs.gate-cache.outputs.tested-commit || needs.gate.outputs.tested-commit }}
                   DB_TESTED_COMMIT: ${{ needs.db.outputs.tested-commit }}
-                  UNIT_TESTED_COMMIT: ${{ (inputs.unit-shards == 1 && (needs.gate-cache.outputs.tested-commit || needs.gate.outputs.tested-commit)) || needs.unit.outputs.tested-commit }}
+                  UNIT_TESTED_COMMIT: ${{ needs.unit.outputs.tested-commit }}
                   BROWSER_TESTED_COMMIT: ${{ needs.browser.outputs.tested-commit }}
                   CI_PROOF_INPUTS: ${{ toJSON(inputs) }}
                   PRODUCER_JOB_ID: ${{ job.check_run_id }}
