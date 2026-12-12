@@ -239,9 +239,6 @@ catalogs:
     oxlint:
       specifier: 1.93.0
       version: 1.93.0
-    oxlint-tsgolint:
-      specifier: 7.0.2007
-      version: 7.0.2007
     pg:
       specifier: ^8.22.0
       version: 8.23.1
@@ -399,9 +396,6 @@ importers:
       oxlint:
         specifier: 'catalog:'
         version: 1.93.0(oxlint-tsgolint@7.0.2007)
-      oxlint-tsgolint:
-        specifier: 'catalog:'
-        version: 7.0.2007
       picomatch:
         specifier: 'catalog:'
         version: 4.0.7
@@ -3627,6 +3621,7 @@ snapshots:
       '@oxlint-tsgolint/linux-x64': 7.0.2007
       '@oxlint-tsgolint/win32-arm64': 7.0.2007
       '@oxlint-tsgolint/win32-x64': 7.0.2007
+    optional: true
 
   oxlint@1.93.0(oxlint-tsgolint@7.0.2007):
     optionalDependencies:

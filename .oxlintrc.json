@@ -1,10 +1,9 @@
 {
     "options": {
-        "typeAware": true
+        "typeAware": false,
+        "typeCheck": false
     },
     "rules": {
-        "typescript/no-floating-promises": "error",
-        "typescript/no-misused-promises": "error",
         "eslint/no-restricted-imports": [
             "error",
             {

@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import { isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -124,32 +123,14 @@ export const lintFiles = Effect.fnUntraced(function* (
     const paths = files.filter((file) =>
         /\.(?:[cm]?[jt]sx?|svelte|vue|astro)$/.test(file),
     );
-    const backend =
-        process.env.OXLINT_TSGOLINT_PATH ??
-        (yield* Effect.try(() => {
-            const require = createRequire(
-                import.meta.resolve("oxlint-tsgolint/package.json"),
-            );
-            const suffix = process.platform === "win32" ? ".exe" : "";
-            return require.resolve(
-                `@oxlint-tsgolint/${process.platform}-${process.arch}/tsgolint${suffix}`,
-            );
-        }).pipe(Effect.orElseSucceed(() => undefined)));
-    const result = yield* runTool(
-        "oxlint",
-        root,
-        [
-            "--format",
-            "json",
-            "--no-error-on-unmatched-pattern",
-            ...(paths.length
-                ? ["--", ...paths.map((file) => `./${file}`)]
-                : ["--ignore-pattern", "**", "."]),
-        ],
-        backend === undefined
-            ? process.env
-            : { ...process.env, OXLINT_TSGOLINT_PATH: backend },
-    );
+    const result = yield* runTool("oxlint", root, [
+        "--format",
+        "json",
+        "--no-error-on-unmatched-pattern",
+        ...(paths.length
+            ? ["--", ...paths.map((file) => `./${file}`)]
+            : ["--ignore-pattern", "**", "."]),
+    ]);
     const report = yield* decodeReport(lintReport, result);
     yield* checkExit(result, report.diagnostics.length);
     return report.diagnostics.map(
