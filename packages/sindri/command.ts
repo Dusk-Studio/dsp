@@ -11,7 +11,8 @@ export interface CommandResult {
 }
 
 const outputLimit = 32 * 1024 * 1024;
-const timeoutMs = 5 * 60_000;
+// Guards against a hung tool; a whole-workspace type-aware lint of a large product can take several minutes on a CI runner.
+const timeoutMs = 20 * 60_000;
 
 export const runCommand = Effect.fnUntraced(function* (
     executable: string,
