@@ -239,6 +239,8 @@ pnpm exec sindri quality --json-file .reports/sindri.json
 
 Every mode runs every tool on the whole workspace. Selection filters findings from Oxfmt, Oxlint, Knip and the import graph after exceptions apply. Command diagnostics still report across the whole workspace, and a broken tool config fails a partial run. Sindri ignores `node_modules` and `.codex` directories.
 
+Each tool and configured command has 20 minutes to finish. A run past that limit counts as a tool failure.
+
 `--changed` and `--staged` cannot be combined. `--base` requires `--changed`. Staged mode reads files from the working tree, so unstaged edits to a staged file are checked as they stand on disk.
 
 ## Output and exit codes
