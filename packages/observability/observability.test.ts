@@ -86,6 +86,17 @@ describe("credential redaction", () => {
         );
     });
 
+    it.each(["api_key", "api.key", "api-key", "API.KEY", "apiKey"])(
+        "masks the whole value of %s",
+        (key) => {
+            assert.isTrue(isSecretKey(defaultRedactionPolicy, key));
+            assert.equal(
+                redactString(defaultRedactionPolicy, `${key}=opaque-secret`),
+                `${key}=[REDACTED]`,
+            );
+        },
+    );
+
     layer(telemetryCaptureLayer(), { buildPerTest: true })(
         "on the wire",
         (it) => {

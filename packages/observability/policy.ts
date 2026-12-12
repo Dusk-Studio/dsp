@@ -14,22 +14,22 @@ export type RedactionPolicy = {
 };
 
 const defaultSecretKeys: ReadonlyArray<RegExp> = [
-    /(?:^|[._-])(?:authorization|proxy-authorization|cookie|set-cookie)$/i,
-    /(?:^|[._-])(?:password|passwd|passphrase|secret|client[_-]?secret)$/i,
-    /(?:^|[._-])(?:token|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|bearer)$/i,
-    /(?:^|[._-])(?:api[_-]?key|apikey|x-api-key|private[_-]?key|signing[_-]?key|credentials?)$/i,
-    /(?:^|[._-])(?:connection[_-]?string|database[_-]?url|dsn)$/i,
+    /(?:^|[._-])(?:authorization|proxy[._-]authorization|cookie|set[._-]cookie)$/i,
+    /(?:^|[._-])(?:password|passwd|passphrase|secret|client[._-]?secret)$/i,
+    /(?:^|[._-])(?:token|access[._-]?token|refresh[._-]?token|id[._-]?token|session[._-]?token|bearer)$/i,
+    /(?:^|[._-])(?:api[._-]?key|apikey|x[._-]api[._-]key|private[._-]?key|signing[._-]?key|credentials?)$/i,
+    /(?:^|[._-])(?:connection[._-]?string|database[._-]?url|dsn)$/i,
 ];
 
 const defaultSecretValues: ReadonlyArray<readonly [RegExp, string]> = [
     [/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
     [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?@/gi, `$1${REDACTED}@`],
     [
-        /([?&;](?:token|access_token|refresh_token|id_token|api[_-]?key|key|secret|password|signature|sig|code|x-amz-signature|x-amz-credential|x-amz-security-token)=)[^&#\s"']+/gi,
+        /([?&;](?:token|access_token|refresh_token|id_token|api[._-]?key|key|secret|password|signature|sig|code|x-amz-signature|x-amz-credential|x-amz-security-token)=)[^&#\s"']+/gi,
         `$1${REDACTED}`,
     ],
     [
-        /(["']?(?:password|passwd|secret|client_secret|token|api[_-]?key|authorization)["']?\s*[:=]\s*["']?)[^"'\s&,;}]+/gi,
+        /(["']?(?:password|passwd|secret|client_secret|token|api[._-]?key|authorization)["']?\s*[:=]\s*["']?)[^"'\s&,;}]+/gi,
         `$1${REDACTED}`,
     ],
     [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, REDACTED],

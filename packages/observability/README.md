@@ -28,7 +28,7 @@ There is no Node SDK, import hook or auto-instrumentation. Node HTTP, `pg` and U
 
 `defaultRedactionPolicy` strips credentials from every attribute, event, link, status message, log body and resource:
 
-- Keys such as `authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, `credentials` and `connection_string` lose their whole value.
+- Keys such as `authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, `credentials` and `connection_string` lose their whole value. Key matching ignores case and treats `_`, `.` and `-` as equivalent separators.
 - Values lose bearer and basic credentials, URL user info, signed-URL and token query parameters, `key=value` secrets, JWTs and common provider key formats.
 - Attribute lists and strings are bounded by `maxAttributes` and `maxStringLength`.
 

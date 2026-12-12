@@ -3,7 +3,13 @@ import {
     spawnSync,
     type ChildProcessWithoutNullStreams,
 } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,6 +71,12 @@ function run(
     env: Record<string, string> = {},
     entry = cli,
 ) {
+    const hostCache = env.XDG_CACHE_HOME ?? root;
+    const slotsFile = join(hostCache, "dsp-heavy", "slots");
+    if (!existsSync(slotsFile)) {
+        mkdirSync(join(hostCache, "dsp-heavy"), { recursive: true });
+        writeFileSync(slotsFile, env.DSP_HEAVY_SLOTS || "2");
+    }
     const child = spawn(bun, [entry, ...command], {
         detached: true,
         cwd: root,
@@ -72,7 +84,7 @@ function run(
             ...process.env,
             CI: "false",
             DSP_HEAVY_ACTIVE: "",
-            DSP_HEAVY_SLOTS: "2",
+            DSP_HEAVY_SLOTS: "0",
             DSP_HEAVY_REPO_SLOTS: "3",
             XDG_CACHE_HOME: root,
             ...env,
@@ -99,8 +111,12 @@ function holder(root: string, name: string, env: Record<string, string> = {}) {
 }
 
 // A real wait is the behavior: queued commands must stay stopped while the pool is full.
-async function waiting(job: ReturnType<typeof run>, pool = "global pool") {
-    await expect.poll(job.stderr).toContain(`waiting for ${pool}`);
+async function waiting(job: ReturnType<typeof run>, pool?: string) {
+    if (pool) await expect.poll(job.stderr).toContain(`waiting for ${pool}`);
+    else
+        await expect
+            .poll(job.stderr)
+            .toMatch(/waiting for (global pool|repo cap)/);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(job.stdout()).toBe("");
 }
@@ -226,20 +242,22 @@ test("preserves stdio and exit status and forwards signals", async () => {
     expect(await closed(self.child)).toEqual({ code: null, signal: "SIGINT" });
 });
 
-test.each([
-    { CI: "false", DSP_HEAVY_SLOTS: "0" },
-    { CI: "true", DSP_HEAVY_SLOTS: "" },
-])("unlimited with %j", async (env) => {
-    const root = cache();
-    const first = holder(root, "holder", { DSP_HEAVY_SLOTS: "1" });
-    await expect.poll(first.stdout).toMatch(/\d+/);
-    const next = run(root, ["node", "-e", 'console.log("ran")'], env);
-    expect(await closed(next.child)).toEqual({ code: 0, signal: null });
-    expect(next.stdout()).toBe("ran\n");
-});
+test.each([{ CI: "true", DSP_HEAVY_SLOTS: "" }])(
+    "unlimited with %j",
+    async (env) => {
+        const root = cache();
+        const first = holder(root, "holder", { DSP_HEAVY_SLOTS: "1" });
+        await expect.poll(first.stdout).toMatch(/\d+/);
+        const next = run(root, ["node", "-e", 'console.log("ran")'], env);
+        expect(await closed(next.child)).toEqual({ code: 0, signal: null });
+        expect(next.stdout()).toBe("ran\n");
+    },
+);
 
-test("defaults to three local slots and honors an explicit CI limit", async () => {
+test("uses the host slot count and honors an explicit CI limit", async () => {
     const root = cache();
+    mkdirSync(join(root, "dsp-heavy"));
+    writeFileSync(join(root, "dsp-heavy", "slots"), "3");
     const holders = Array.from({ length: 3 }, (_, i) =>
         holder(root, `holder-${i}`, {
             DSP_HEAVY_SLOTS: "",
@@ -259,7 +277,7 @@ test("defaults to three local slots and honors an explicit CI limit", async () =
         DSP_HEAVY_SLOTS: "1",
         DSP_HEAVY_REPO_SLOTS: "4",
     });
-    await waiting(ci);
+    await waiting(ci, "repo cap");
 });
 
 test.each(["-1", "1.5", "wat", "2x"])(
@@ -437,5 +455,76 @@ test.each<NodeJS.Signals>(["SIGTERM", "SIGKILL"])(
         expect(next.stderr()).not.toContain("waiting for repo cap");
         first.child.stdin.end();
         await expect.poll(next.stdout).toMatch(/\d+/);
+    },
+);
+
+test("different caller limits use every slot in the same host pool", async () => {
+    const sharedCache = cache();
+    mkdirSync(join(sharedCache, "dsp-heavy"));
+    writeFileSync(join(sharedCache, "dsp-heavy", "slots"), "3");
+    const env = { XDG_CACHE_HOME: sharedCache, DSP_HEAVY_REPO_SLOTS: "4" };
+    const first = holder(cache(), "low-limit", { ...env, DSP_HEAVY_SLOTS: "1" });
+    await expect.poll(first.stdout).toMatch(/\d+/);
+    const highRepo = cache();
+    const second = holder(highRepo, "high-limit-1", {
+        ...env,
+        DSP_HEAVY_SLOTS: "8",
+    });
+    const third = holder(highRepo, "high-limit-2", {
+        ...env,
+        DSP_HEAVY_SLOTS: "8",
+    });
+    await expect.poll(second.stdout).toMatch(/\d+/);
+    await expect.poll(third.stdout).toMatch(/\d+/);
+    const next = holder(cache(), "another-low-limit", {
+        ...env,
+        DSP_HEAVY_SLOTS: "1",
+    });
+    await waiting(next, "global pool");
+    third.child.stdin.end();
+    await expect.poll(next.stdout).toMatch(/\d+/);
+    expect(first.child.exitCode).toBeNull();
+    expect(second.child.exitCode).toBeNull();
+});
+
+test("a caller limit queues its repo without restricting the host slot range", async () => {
+    const sharedCache = cache();
+    mkdirSync(join(sharedCache, "dsp-heavy"));
+    writeFileSync(join(sharedCache, "dsp-heavy", "slots"), "3");
+    const repo = cache();
+    const env = { XDG_CACHE_HOME: sharedCache, DSP_HEAVY_SLOTS: "1" };
+    const first = holder(repo, "first", env);
+    await expect.poll(first.stdout).toMatch(/\d+/);
+    const next = holder(repo, "same-repo", env);
+    await waiting(next, "repo cap");
+    const other = holder(cache(), "other-repo", env);
+    await expect.poll(other.stdout).toMatch(/\d+/);
+    first.child.stdin.end();
+    await expect.poll(next.stdout).toMatch(/\d+/);
+});
+
+test("local zero cannot bypass the host cap", async () => {
+    const root = cache();
+    const first = holder(root, "holder", { DSP_HEAVY_SLOTS: "1" });
+    await expect.poll(first.stdout).toMatch(/\d+/);
+    const next = holder(cache(), "local-zero", {
+        XDG_CACHE_HOME: root,
+        DSP_HEAVY_SLOTS: "0",
+    });
+    await waiting(next, "global pool");
+    first.child.stdin.end();
+    await expect.poll(next.stdout).toMatch(/\d+/);
+});
+
+test.each(["0", "-1", "wat", "2.5", "9007199254740992"])(
+    "rejects invalid host slots file %s",
+    async (value) => {
+        const root = cache();
+        mkdirSync(join(root, "dsp-heavy"));
+        writeFileSync(join(root, "dsp-heavy", "slots"), value);
+        const job = run(root, ["node", "-e", 'console.log("ran")']);
+        expect((await closed(job.child)).code).toBe(2);
+        expect(job.stdout()).toBe("");
+        expect(job.stderr()).toContain("slots must contain a positive integer");
     },
 );
