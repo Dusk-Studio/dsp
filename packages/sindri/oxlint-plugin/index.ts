@@ -8,6 +8,7 @@ import rule11 from "./rules/no-raw-insert-outside-persistence-tests.ts";
 import rule5 from "./rules/no-real-time-wait-in-tests.ts";
 import rule8 from "./rules/no-test-in-loop.ts";
 import rule7 from "./rules/no-test-timeout-or-unreasoned-skip.ts";
+import rule13 from "./rules/no-type-assertion.ts";
 import rule12 from "./rules/no-vi-mock-own-module.ts";
 import rule4 from "./rules/no-wall-clock-in-tests.ts";
 import rule1 from "./rules/prefer-catch-tags.ts";
@@ -30,5 +31,6 @@ export default definePlugin({
         "require-suppression-reason": rule10,
         "no-raw-insert-outside-persistence-tests": rule11,
         "no-vi-mock-own-module": rule12,
+        "no-type-assertion": rule13,
     },
 });

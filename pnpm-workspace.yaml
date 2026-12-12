@@ -40,7 +40,6 @@ catalog:
     "oxc-resolver": "11.24.2"
     "oxfmt": "^0.60.0"
     "oxlint": "1.93.0"
-    "oxlint-tsgolint": "7.0.2007"
     "pg": "^8.22.0"
     "picomatch": "^4.0.3"
     "svelte": "^5.0.0"

@@ -2,7 +2,7 @@
 
 `@dusk/sindri` runs the product's quality gate: `sindri quality`. It runs the product's own oxfmt, oxlint and Knip config, Sindri's import-graph checks and the product's commands, then applies counted exceptions and reports one result.
 
-Sindri ships optional lint rules, but no formatter settings, Knip config or tsconfig. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the oxfmt, oxlint (with the type-aware backend) and Knip binaries it runs.
+Sindri ships optional lint rules, but no formatter settings, Knip config or tsconfig. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the syntax-only oxfmt, oxlint and Knip binaries it runs. Type-dependent checks belong in the product's single typecheck pass (`effect-tsgo` / `tsc`), not in oxlint.
 
 ## Setup
 
@@ -93,7 +93,7 @@ export default defineSindriConfig({
         ],
         exceptions: [
             {
-                rule: "oxlint/typescript/no-unsafe-type-assertion",
+                rule: "oxlint/dusk/no-type-assertion",
                 files: { "src/codec.ts": 2 },
                 reason: "Runtime boundary decoded by the caller.",
             },
@@ -170,6 +170,7 @@ Paths in options are globs relative to the oxlint working directory. Test rules 
 - `dusk/require-suppression-reason`: follow lint disables and `@ts-expect-error` with `-- reason`.
 - `dusk/no-raw-insert-outside-persistence-tests`: use the owning workflow; `allow` lists persistence test paths.
 - `dusk/no-vi-mock-own-module`: avoid mocking relative modules; `ownPrefixes` lists package prefixes owned by the project.
+- `dusk/no-type-assertion`: disallow type assertions (`as T` and `<T>x`) except `as const`; use `oxlint-disable-next-line dusk/no-type-assertion -- <reason>` or Sindri counted exceptions for justified runtime boundaries.
 
 ## Lint rules belong to the product
 
@@ -177,7 +178,7 @@ Products declare bans in their own `.oxlintrc.json` with `no-restricted-imports`
 
 ```json
 {
-    "options": { "typeAware": true },
+    "options": { "typeAware": false, "typeCheck": false },
     "rules": {
         "no-restricted-imports": [
             "error",
@@ -220,7 +221,7 @@ Products declare bans in their own `.oxlintrc.json` with `no-restricted-imports`
 }
 ```
 
-These findings report as `oxlint/eslint/no-restricted-imports`. Type-aware rules such as `typescript/no-unsafe-type-assertion` need `"typeAware": true` in the same file.
+These findings report as `oxlint/eslint/no-restricted-imports`. Oxlint runs syntax-only (`"typeAware": false, "typeCheck": false`); enable `dusk/no-type-assertion` for type assertions and enforce type-dependent Effect diagnostics in `effect-tsgo`.
 
 ## Run
 
