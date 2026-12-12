@@ -2,10 +2,14 @@
 
 `@dusk/observability` exports server telemetry through Effect-native OTLP (`effect/observability`). It owns the mechanism: the export graph, credential redaction, the per-operation completion event and test capture. Each product owns its service identity, operation names, outcome classification, completion event name and any extra redaction patterns.
 
-| Entry point                   | What it is                                                             |
-| ----------------------------- | ---------------------------------------------------------------------- |
-| `@dusk/observability`         | `ObservabilityLive`, `observeOperation`, `OperationContext`, redaction |
-| `@dusk/observability/testing` | `TelemetryCapture` and `telemetryCaptureLayer`                         |
+| Entry point                     | What it is                                                                |
+| ------------------------------- | ------------------------------------------------------------------------- |
+| `@dusk/observability`           | `ObservabilityLive`, `observeOperation`, `OperationContext`, redaction    |
+| `@dusk/observability/policy`    | Pure policy types, defaults and redaction helpers; no Effect or exporters |
+| `@dusk/observability/operation` | Operation context and completion vocabulary without exporters             |
+| `@dusk/observability/testing`   | `TelemetryCapture` and `telemetryCaptureLayer`                            |
+
+Use `/policy` and `/operation` in service tags and product vocabulary. Import the root entry in live composition, where the exporter graph belongs. The root entry keeps its existing API.
 
 ## Export graph
 
