@@ -8,6 +8,12 @@ on:
                 required: true
             mimir-url:
                 type: string
+            source-run:
+                type: number
+            source-branch:
+                type: string
+            source-pin:
+                type: string
             stage-key:
                 type: string
                 required: true
@@ -77,7 +83,10 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
                   DSP_SUBMISSION_JOB_ID: ${{ job.check_run_id }}
-                  DSP_PIN: ${{ job.workflow_sha }}
+                  DSP_SOURCE_RUN: ${{ inputs.source-run }}
+                  DSP_SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt || 1 }}
+                  DSP_SOURCE_BRANCH: ${{ inputs.source-branch }}
+                  DSP_PIN: ${{ inputs.source-pin || job.workflow_sha }}
               run: |
                   export MIMIR_API_KEY="${MIMIR_CI_INGEST_KEY:?Mimir ingest key missing}"
                   unset MIMIR_CI_INGEST_KEY

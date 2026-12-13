@@ -693,6 +693,38 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
         evaluate("db", "DSP_CI_REPORT_DIR", inputs, needs),
         "ci-reports/db",
     );
+    for (const name of [
+        "tree-proof",
+        "gate",
+        "gate-cache",
+        "plan",
+        "plan-cache",
+        "unit-shard",
+        "unit-shard-cache",
+        "unit",
+        "db-shard",
+        "db-shard-cache",
+        "db",
+        "db-cache",
+        "browser-shard",
+        "browser-shard-cache",
+        "browser",
+    ]) {
+        assert.equal(
+            evaluate(
+                name,
+                "if",
+                {
+                    ...inputs,
+                    "mimir-run-id": 123,
+                    "browser-selection": "selected",
+                },
+                needs,
+            ),
+            false,
+            name,
+        );
+    }
     needs["tree-proof"].outputs.reused = "true";
     for (const name of [
         "gate",
@@ -1070,6 +1102,7 @@ async function runGate(
         replay = false,
         reportStatus = 200,
         rerunGate = false,
+        detached = false,
         fullToStatic = false,
         retryGitHub = false,
         unwritableSummary = false,
@@ -1272,7 +1305,10 @@ esac
                                 : [copiedBrowserJob, currentDbJob]),
                             {
                                 id: 789,
-                                name: "ci / Mimir / submit Mimir results",
+                                name: detached
+                                    ? "ci / stage Mimir results"
+                                    : "ci / Mimir / submit Mimir results",
+                                conclusion: "skipped",
                                 run_id: 123,
                             },
                         ],
@@ -1360,7 +1396,8 @@ esac
                 repository: "Dusk-Studio/DSP",
                 runId: 123,
                 attempt: 2,
-                submissionJobId: 789,
+                detached,
+                submissionJobId: detached ? 900 : 789,
                 branch: "trusted-branch",
             },
             destination: { apiKey: key, url },
@@ -1491,6 +1528,7 @@ await test("a rerun submits the replacement gate archive and uses the original a
 await test("a partial rerun submits only current producers", async () => {
     const { summary, jobAttempts, downloads } = await runGate(0, {
         fullToStatic: true,
+        detached: true,
     });
     assert.equal(summary, "");
     assert.deepEqual(jobAttempts, [2]);
