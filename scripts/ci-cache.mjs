@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
     cpSync,
     existsSync,
@@ -28,7 +29,7 @@ export function handoffKey(runId, attempt, producer) {
     return `dsp-handoff-${runId}-${attempt}-${producer}`;
 }
 
-async function githubGet(github, path, waitForRetry) {
+async function githubGet(github, path, waitForRetry, retryNotFound = false) {
     for (let retry = 0; ; retry++) {
         const response = await fetch(github.api + path, {
             headers: {
@@ -40,10 +41,11 @@ async function githubGet(github, path, waitForRetry) {
         if (response.ok) return response;
         await response.body?.cancel();
         const delay = githubRetryDelays[retry];
-        if (
-            delay === undefined ||
-            (response.status !== 429 && response.status < 500)
-        ) {
+        const retryable =
+            response.status === 429 ||
+            response.status >= 500 ||
+            (retryNotFound && response.status === 404);
+        if (delay === undefined || !retryable) {
             throw new Error(`GitHub API returned HTTP ${response.status}`);
         }
         await waitForRetry(delay);
@@ -171,30 +173,77 @@ export async function listHandoffProducers(
     return selected;
 }
 
-export async function restoreArtifactEntry(github, key, waitForRetry = sleep) {
-    const query = encodeURIComponent(key);
-    const response = await githubGet(
-        github,
-        `/repos/${github.repository}/actions/runs/${github.runId}/artifacts?name=${query}&per_page=100`,
-        waitForRetry,
+export function parseLogHandoff(log, key) {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const beginPattern = new RegExp(
+        `^(?:\\d{4}-\\d{2}-\\d{2}T[^ \\r\\n]+Z )?DSP_HANDOFF_BEGIN ${escapedKey} ([0-9a-f]{64}) (\\d+)\\r?$`,
+        "gmu",
     );
-    const { artifacts } = await response.json();
-    const matches = (artifacts ?? []).filter(
-        (artifact) => artifact?.name === key && !artifact.expired,
+    const endPattern = new RegExp(
+        `^(?:\\d{4}-\\d{2}-\\d{2}T[^ \\r\\n]+Z )?DSP_HANDOFF_END ${escapedKey}\\r?$`,
+        "gmu",
     );
-    if (matches.length !== 1) {
+    const chunkPattern = new RegExp(
+        `^(?:\\d{4}-\\d{2}-\\d{2}T[^ \\r\\n]+Z )?DSP_HANDOFF_CHUNK ${escapedKey} (\\d+) ([A-Za-z0-9+/=]+)\\r?$`,
+        "gmu",
+    );
+
+    const begins = [...log.matchAll(beginPattern)];
+    const ends = [...log.matchAll(endPattern)];
+    if (begins.length !== 1 || ends.length !== 1) {
+        throw new Error(`Missing or duplicate log handoff framing for ${key}`);
+    }
+    const expectedSha = begins[0][1];
+    const expectedChunks = Number(begins[0][2]);
+    if (!Number.isSafeInteger(expectedChunks) || expectedChunks < 1) {
+        throw new Error(`Invalid log handoff chunk count for ${key}`);
+    }
+    const chunks = new Array(expectedChunks);
+    let seen = 0;
+    for (const match of log.matchAll(chunkPattern)) {
+        const index = Number(match[1]);
+        if (
+            !Number.isSafeInteger(index) ||
+            index < 0 ||
+            index >= expectedChunks ||
+            chunks[index] !== undefined
+        ) {
+            throw new Error(
+                `Invalid or duplicate log handoff chunk ${index} for ${key}`,
+            );
+        }
+        chunks[index] = match[2];
+        seen++;
+    }
+    if (seen !== expectedChunks) {
         throw new Error(
-            `Expected one artifact for ${key}, found ${matches.length}`,
+            `Incomplete log handoff for ${key}: got ${seen} of ${expectedChunks} chunks`,
         );
     }
-    const zipResponse = await githubGet(
+    const bytes = Buffer.from(chunks.join(""), "base64");
+    const actualSha = createHash("sha256").update(bytes).digest("hex");
+    if (actualSha !== expectedSha) {
+        throw new Error(`Log handoff checksum mismatch for ${key}`);
+    }
+    return bytes;
+}
+
+export async function restoreLogHandoff(
+    github,
+    jobId,
+    key,
+    waitForRetry = sleep,
+) {
+    const response = await githubGet(
         github,
-        `/repos/${github.repository}/actions/artifacts/${matches[0].id}/zip`,
+        `/repos/${github.repository}/actions/jobs/${jobId}/logs`,
         waitForRetry,
+        true,
     );
-    const bytes = Buffer.from(await zipResponse.arrayBuffer());
+    const log = await response.text();
+    const bytes = parseLogHandoff(log, key);
     const root = mkdtempSync(
-        join(process.env.RUNNER_TEMP || tmpdir(), "dsp-artifact-"),
+        join(process.env.RUNNER_TEMP || tmpdir(), "dsp-handoff-"),
     );
     const archivePath = join(root, "handoff.zip");
     const destination = join(root, "data");
@@ -212,16 +261,16 @@ export async function restoreArtifactEntry(github, key, waitForRetry = sleep) {
 
 export async function restoreMimirHandoffs(
     github,
-    restore = (key) => restoreArtifactEntry(github, key),
+    restore = (key, _paths, jobId) => restoreLogHandoff(github, jobId, key),
 ) {
     const entries = {};
     for (const { job, attempt } of await listHandoffProducers(github)) {
         const key = handoffKey(github.runId, attempt, `mimir-${job.id}`);
         try {
-            const directory = await restore(key);
+            const directory = await restore(key, undefined, job.id);
             entries[key] = { directory };
         } catch {
-            entries[key] = { error: "Artifact handoff is missing or unreadable" };
+            entries[key] = { error: "Log handoff is missing or unreadable" };
         }
     }
     const manifest = join(process.env.RUNNER_TEMP, "dsp-mimir-handoffs.json");
@@ -242,7 +291,7 @@ export function restoredMimirEntry(key) {
 export async function restoreShardHandoffs(
     github,
     { kind, shards, reportDirectory, prefix },
-    restore = (key) => restoreArtifactEntry(github, key),
+    restore = (key, _paths, jobId) => restoreLogHandoff(github, jobId, key),
 ) {
     if (
         !Array.isArray(shards) ||
@@ -266,7 +315,7 @@ export async function restoreShardHandoffs(
                 attempt,
                 `${prefix}-${shard}-${job.id}`,
             );
-            const directory = await restore(key, `${reportDirectory}/`);
+            const directory = await restore(key, `${reportDirectory}/`, job.id);
             const nested = join(directory, reportDirectory);
             const source = existsSync(nested) ? nested : directory;
             if (readdirSync(source).length === 0)
