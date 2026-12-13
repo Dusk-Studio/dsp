@@ -278,13 +278,71 @@ jobs:
             - name: Cache Mimir results
               id: upload-proof
               if: ${{ steps.write-proof.outcome == 'success' }}
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-              with:
-                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
-                  path: proof/
-                  retention-days: 1
-                  include-hidden-files: true
-                  if-no-files-found: error
+              shell: bash
+              env:
+                  DSP_HANDOFF_KEY: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
+                  DSP_HANDOFF_PATHS: proof/
+                  DSP_HANDOFF_STRIP_DIR: proof
+                  DSP_HANDOFF_REQUIRE_FILES: "1"
+              run: &emit-log-handoff |
+                  python3 - <<'PY'
+                  import base64, hashlib, io, os, stat, sys, zipfile
+
+                  key = os.environ["DSP_HANDOFF_KEY"]
+                  raw_paths = [p.strip() for p in os.environ["DSP_HANDOFF_PATHS"].splitlines() if p.strip()]
+                  strip_dir = os.environ.get("DSP_HANDOFF_STRIP_DIR", "").strip("/")
+                  require_files = os.environ.get("DSP_HANDOFF_REQUIRE_FILES") == "1"
+
+                  root = os.path.realpath(".")
+                  buf = io.BytesIO()
+                  count = 0
+                  with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                      for entry in raw_paths:
+                          target = os.path.normpath(entry)
+                          if not os.path.exists(target):
+                              continue
+                          if os.path.islink(target):
+                              continue
+                          if os.path.isfile(target):
+                              arcname = os.path.relpath(os.path.realpath(target), root).replace(os.sep, "/")
+                              if strip_dir and arcname.startswith(strip_dir + "/"):
+                                  arcname = arcname[len(strip_dir) + 1:]
+                              zf.write(target, arcname)
+                              count += 1
+                          elif os.path.isdir(target):
+                              for dirpath, dirnames, filenames in os.walk(target, followlinks=False):
+                                  dirnames.sort()
+                                  filenames.sort()
+                                  for filename in filenames:
+                                      full = os.path.join(dirpath, filename)
+                                      if os.path.islink(full):
+                                          continue
+                                      st = os.lstat(full)
+                                      if not stat.S_ISREG(st.st_mode):
+                                          continue
+                                      arcname = os.path.relpath(os.path.realpath(full), root).replace(os.sep, "/")
+                                      if strip_dir and arcname.startswith(strip_dir + "/"):
+                                          arcname = arcname[len(strip_dir) + 1:]
+                                      zf.write(full, arcname)
+                                      count += 1
+                  if count == 0:
+                      if require_files:
+                          sys.exit(f"::error::No files found for handoff {key}")
+                      sys.exit(0)
+                  data = buf.getvalue()
+                  if len(data) > 16 * 1024 * 1024:
+                      sys.exit(f"::error::Handoff {key} exceeds 16 MiB compressed limit ({len(data)} bytes)")
+                  digest = hashlib.sha256(data).hexdigest()
+                  encoded = base64.b64encode(data).decode("ascii")
+                  chunk_size = 4096
+                  chunks = [encoded[i:i + chunk_size] for i in range(0, len(encoded), chunk_size)]
+                  print(f"::group::DSP handoff {key} ({count} files, {len(data)} bytes, {len(chunks)} chunks)")
+                  print(f"DSP_HANDOFF_BEGIN {key} {digest} {len(chunks)}")
+                  for index, chunk in enumerate(chunks):
+                      print(f"DSP_HANDOFF_CHUNK {key} {index} {chunk}")
+                  print(f"DSP_HANDOFF_END {key}")
+                  print("::endgroup::")
+                  PY
             - name: Expect Mimir results cache
               if: ${{ steps.upload-proof.outcome == 'success' }}
               id: confirm-upload
@@ -526,16 +584,16 @@ jobs:
               id: upload-mimir
               if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
               continue-on-error: true
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-              with:
-                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
-                  path: |
+              shell: bash
+              env:
+                  DSP_HANDOFF_KEY: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
+                  DSP_HANDOFF_PATHS: |
                       mimir.json
                       ci-reports/sindri.json
                       .reports/
-                  retention-days: 1
-                  include-hidden-files: true
-                  if-no-files-found: ignore
+                  DSP_HANDOFF_STRIP_DIR: ""
+                  DSP_HANDOFF_REQUIRE_FILES: ""
+              run: *emit-log-handoff
             - &expect-mimir-results
               name: Expect Mimir results cache
               if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
@@ -902,13 +960,13 @@ jobs:
             - *check-pnpm-store
             - name: Cache browser report
               if: ${{ always() }}
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-              with:
-                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-blob-${{ matrix.shard }}-${{ job.check_run_id }}
-                  path: ci-reports/browser-blob/
-                  retention-days: 1
-                  include-hidden-files: true
-                  if-no-files-found: ignore
+              shell: bash
+              env:
+                  DSP_HANDOFF_KEY: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-blob-${{ matrix.shard }}-${{ job.check_run_id }}
+                  DSP_HANDOFF_PATHS: ci-reports/browser-blob/
+                  DSP_HANDOFF_STRIP_DIR: ci-reports/browser-blob
+                  DSP_HANDOFF_REQUIRE_FILES: ""
+              run: *emit-log-handoff
 
     browser-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
@@ -1099,13 +1157,13 @@ jobs:
             - &upload-shard-results
               name: Cache shard results
               if: ${{ always() }}
-              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-              with:
-                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}-${{ job.check_run_id }}
-                  path: ${{ env.DSP_CI_REPORT_DIR }}/
-                  retention-days: 1
-                  include-hidden-files: true
-                  if-no-files-found: ignore
+              shell: bash
+              env:
+                  DSP_HANDOFF_KEY: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}-${{ job.check_run_id }}
+                  DSP_HANDOFF_PATHS: ${{ env.DSP_CI_REPORT_DIR }}/
+                  DSP_HANDOFF_STRIP_DIR: ${{ env.DSP_CI_REPORT_DIR }}
+                  DSP_HANDOFF_REQUIRE_FILES: ""
+              run: *emit-log-handoff
 
     unit-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}

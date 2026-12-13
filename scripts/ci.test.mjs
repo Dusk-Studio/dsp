@@ -20,7 +20,7 @@ import { openReport, reportPush, sindriResultsPush } from "@dusk/test-artifacts"
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Effect, Schema } from "effect";
 
-import { restoreShardHandoffs } from "./ci-cache.mjs";
+import { parseLogHandoff, restoreShardHandoffs } from "./ci-cache.mjs";
 import { submitMimirRun } from "./ci-mimir.mjs";
 
 const ciScript = new URL("ci.mjs", import.meta.url);
@@ -33,7 +33,7 @@ const passingResult = {
     exceptionCount: 0,
 };
 
-await test("CI handoffs use short-lived artifacts for cross-runner fan-in without cleanup permissions", () => {
+await test("CI handoffs use job logs without artifact storage or cleanup permissions", () => {
     const reusable = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -42,11 +42,81 @@ await test("CI handoffs use short-lived artifacts for cross-runner fan-in withou
         new URL("../.github/workflows/ci.yml", import.meta.url),
         "utf8",
     );
-    assert.match(reusable, /actions\/upload-artifact@/u);
-    assert.match(reusable, /retention-days: 1/u);
+    assert.doesNotMatch(reusable, /actions\/(?:upload|download)-artifact/u);
     assert.doesNotMatch(reusable, /actions: write/u);
     assert.doesNotMatch(caller, /cleanup:/u);
+    assert.match(reusable, /DSP_HANDOFF_BEGIN/u);
     assert.match(reusable, /actions\/cache\/save@/u);
+});
+
+await test("job-log handoff round-trips files and rejects tampering", () => {
+    const reusable = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const rawScript = reusable.match(
+        /^ {14}run: &emit-log-handoff \|\n((?:^ {18}.*\n|^\n)+)/mu,
+    )?.[1];
+    assert.ok(rawScript);
+    const script = rawScript.replace(/^ {18}/gmu, "");
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-log-handoff-"));
+    const cwd = workspace.path;
+    mkdirSync(join(cwd, ".reports/run-1"), { recursive: true });
+    writeFileSync(join(cwd, "mimir.json"), '{"project":"dsp"}\n');
+    writeFileSync(
+        join(cwd, ".reports/run-1/report.json"),
+        '{"status":"passed"}\n',
+    );
+    const key = "dsp-handoff-42-1-mimir-99";
+    const emitted = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+        cwd,
+        env: {
+            ...process.env,
+            DSP_HANDOFF_KEY: key,
+            DSP_HANDOFF_PATHS: "mimir.json\nci-reports/sindri.json\n.reports/\n",
+            DSP_HANDOFF_STRIP_DIR: "",
+            DSP_HANDOFF_REQUIRE_FILES: "1",
+        },
+        encoding: "utf8",
+    });
+    assert.equal(emitted.status, 0, emitted.stderr);
+    const stampedLog = emitted.stdout
+        .split("\n")
+        .map((line) => `2026-12-13T17:40:00.0000000Z ${line}`)
+        .join("\n");
+    const zipBytes = parseLogHandoff(stampedLog, key);
+    const zipPath = join(cwd, "out.zip");
+    const dest = join(cwd, "extracted");
+    writeFileSync(zipPath, zipBytes);
+    execFileSync("python3", [
+        "-I",
+        fileURLToPath(new URL("./ci-cache-zip.py", import.meta.url)),
+        zipPath,
+        dest,
+    ]);
+    assert.equal(
+        readFileSync(join(dest, "mimir.json"), "utf8"),
+        '{"project":"dsp"}\n',
+    );
+    assert.equal(
+        readFileSync(join(dest, ".reports/run-1/report.json"), "utf8"),
+        '{"status":"passed"}\n',
+    );
+    assert.throws(
+        () => parseLogHandoff(stampedLog.replace("DSP_HANDOFF_END", "NOPE"), key),
+        /Missing or duplicate log handoff framing/u,
+    );
+    assert.throws(
+        () =>
+            parseLogHandoff(
+                stampedLog.replace(
+                    /DSP_HANDOFF_BEGIN (\S+) [0-9a-f]{64}/u,
+                    `DSP_HANDOFF_BEGIN $1 ${"0".repeat(64)}`,
+                ),
+                key,
+            ),
+        /checksum mismatch/u,
+    );
 });
 
 await test("fork PRs select jobs without Turbo cache OIDC", () => {
