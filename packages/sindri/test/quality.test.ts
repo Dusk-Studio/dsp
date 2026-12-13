@@ -110,7 +110,28 @@ registerHooks({
     };
 }
 
-test("decodes large Oxlint reports with null locations before selecting staged findings", () => {
+function largeOxlintReport() {
+    // Exceeds Node's default 1 MiB child-process maxBuffer while keeping decode fast.
+    const detail = "detail ".repeat(16_000);
+    const diagnostics = Array.from({ length: 12 }, (_, index) => ({
+        code: "typescript(strict-boolean-expressions)",
+        filename: index === 0 ? "staged.ts" : "untouched.ts",
+        message: `Unexpected any value in conditional. ${detail}`,
+        labels: [
+            {
+                span: {
+                    offset: index,
+                    length: 1,
+                    line: index === 0 || index === 11 ? null : index + 1,
+                    column: null,
+                },
+            },
+        ],
+    }));
+    return JSON.stringify({ diagnostics });
+}
+
+test("decodes large Oxlint reports with null locations", () => {
     const repo = fixture(
         {},
         {
@@ -119,26 +140,24 @@ test("decodes large Oxlint reports with null locations before selecting staged f
             "untouched.ts": "export {};\n",
         },
     );
-    const diagnostics = Array.from({ length: 1322 }, (_, index) => ({
-        code: "typescript(strict-boolean-expressions)",
-        filename: index === 0 ? "staged.ts" : "untouched.ts",
-        message: `Unexpected any value in conditional. ${"detail ".repeat(120)}`,
-        labels: [
-            {
-                span: {
-                    offset: index,
-                    length: 1,
-                    line: index === 0 || index === 1321 ? null : index + 1,
-                    column: null,
-                },
-            },
-        ],
-    }));
-    repo.oxlintReport(JSON.stringify({ diagnostics }));
+    repo.oxlintReport(largeOxlintReport());
     const full = repo.run("--json");
     expect(full.code, full.output).toBe(1);
-    expect(JSON.parse(full.output)).toMatchObject({ toolFailures: [] });
-    expect(JSON.parse(full.output).diagnostics).toHaveLength(1322);
+    const parsed = JSON.parse(full.output);
+    expect(parsed).toMatchObject({ toolFailures: [] });
+    expect(parsed.diagnostics).toHaveLength(12);
+});
+
+test("selects staged findings from large Oxlint reports with null locations", () => {
+    const repo = fixture(
+        {},
+        {
+            ".prettierignore": "**/*\n",
+            "staged.ts": "export {};\n",
+            "untouched.ts": "export {};\n",
+        },
+    );
+    repo.oxlintReport(largeOxlintReport());
     repo.write("staged.ts", "// Selected change\nexport {};\n");
     repo.git("add", "staged.ts");
     const staged = repo.run("--staged", "--json");
@@ -155,8 +174,18 @@ test("decodes large Oxlint reports with null locations before selecting staged f
         ],
         toolFailures: [],
     });
-    repo.write("staged.ts", "export {};\n");
-    repo.git("add", "staged.ts");
+});
+
+test("passes staged mode when a large Oxlint report has no staged findings", () => {
+    const repo = fixture(
+        {},
+        {
+            ".prettierignore": "**/*\n",
+            "staged.ts": "export {};\n",
+            "untouched.ts": "export {};\n",
+        },
+    );
+    repo.oxlintReport(largeOxlintReport());
     const empty = repo.run("--staged", "--json");
     expect(empty.code, empty.output).toBe(0);
     expect(JSON.parse(empty.output)).toMatchObject({
