@@ -4,16 +4,18 @@ import {
     existsSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
+    rmSync,
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 const githubRetryDelays = [2_000, 5_000, 10_000];
-const cacheRevision = "caa296126883cff596d87d8935842f9db880ef25";
-const mimirPaths = "mimir.json\nci-reports/sindri.json\n.reports/";
+const zipExtractor = fileURLToPath(new URL("./ci-cache-zip.py", import.meta.url));
 
 export function handoffKey(runId, attempt, producer) {
     if (
@@ -169,51 +171,57 @@ export async function listHandoffProducers(
     return selected;
 }
 
-// Only action steps receive the runtime token. Call this from github-script,
-// which also downloads the pinned cache action before invoking its bundle.
-export async function restoreCacheEntry(key, paths) {
+export async function restoreArtifactEntry(github, key, waitForRetry = sleep) {
+    const query = encodeURIComponent(key);
+    const response = await githubGet(
+        github,
+        `/repos/${github.repository}/actions/runs/${github.runId}/artifacts?name=${query}&per_page=100`,
+        waitForRetry,
+    );
+    const { artifacts } = await response.json();
+    const matches = (artifacts ?? []).filter(
+        (artifact) => artifact?.name === key && !artifact.expired,
+    );
+    if (matches.length !== 1) {
+        throw new Error(
+            `Expected one artifact for ${key}, found ${matches.length}`,
+        );
+    }
+    const zipResponse = await githubGet(
+        github,
+        `/repos/${github.repository}/actions/artifacts/${matches[0].id}/zip`,
+        waitForRetry,
+    );
+    const bytes = Buffer.from(await zipResponse.arrayBuffer());
     const root = mkdtempSync(
-        join(process.env.RUNNER_TEMP || tmpdir(), "dsp-cache-"),
+        join(process.env.RUNNER_TEMP || tmpdir(), "dsp-artifact-"),
     );
-    const bin = join(root, "bin");
+    const archivePath = join(root, "handoff.zip");
     const destination = join(root, "data");
-    mkdirSync(bin);
     mkdirSync(destination);
-    cpSync(new URL("./ci-cache-tar.py", import.meta.url), join(bin, "tar"));
-    const action = resolve(
-        process.env.RUNNER_WORKSPACE,
-        `../_actions/actions/cache/${cacheRevision}/dist/restore-only/index.js`,
-    );
-    execFileSync(process.execPath, [action], {
-        cwd: destination,
-        stdio: "inherit",
-        env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            GITHUB_WORKSPACE: destination,
-            DSP_CACHE_DESTINATION: destination,
-            INPUT_PATH: paths,
-            INPUT_KEY: key,
-            "INPUT_RESTORE-KEYS": "",
-            "INPUT_LOOKUP-ONLY": "false",
-            "INPUT_FAIL-ON-CACHE-MISS": "true",
-        },
-    });
+    writeFileSync(archivePath, bytes);
+    try {
+        execFileSync("python3", [zipExtractor, archivePath, destination], {
+            stdio: "inherit",
+        });
+    } finally {
+        rmSync(archivePath, { force: true });
+    }
     return destination;
 }
 
-export async function restoreMimirHandoffs(github, restore = restoreCacheEntry) {
+export async function restoreMimirHandoffs(
+    github,
+    restore = (key) => restoreArtifactEntry(github, key),
+) {
     const entries = {};
     for (const { job, attempt } of await listHandoffProducers(github)) {
         const key = handoffKey(github.runId, attempt, `mimir-${job.id}`);
-        const proof = job.name.endsWith(" / reuse PR CI results");
         try {
-            const directory = await restore(key, proof ? "proof/" : mimirPaths);
-            entries[key] = {
-                directory: proof ? join(directory, "proof") : directory,
-            };
+            const directory = await restore(key);
+            entries[key] = { directory };
         } catch {
-            entries[key] = { error: "Cache handoff is missing or unreadable" };
+            entries[key] = { error: "Artifact handoff is missing or unreadable" };
         }
     }
     const manifest = join(process.env.RUNNER_TEMP, "dsp-mimir-handoffs.json");
@@ -227,14 +235,14 @@ export function restoredMimirEntry(key) {
     );
     const entry = entries[key];
     if (!entry?.directory || entry.error)
-        throw new Error(entry?.error || "Missing restored cache handoff");
+        throw new Error(entry?.error || "Missing restored handoff");
     return entry.directory;
 }
 
 export async function restoreShardHandoffs(
     github,
     { kind, shards, reportDirectory, prefix },
-    restore = restoreCacheEntry,
+    restore = (key) => restoreArtifactEntry(github, key),
 ) {
     if (
         !Array.isArray(shards) ||
@@ -259,8 +267,9 @@ export async function restoreShardHandoffs(
                 `${prefix}-${shard}-${job.id}`,
             );
             const directory = await restore(key, `${reportDirectory}/`);
-            const source = join(directory, reportDirectory);
-            if (!existsSync(source))
+            const nested = join(directory, reportDirectory);
+            const source = existsSync(nested) ? nested : directory;
+            if (readdirSync(source).length === 0)
                 throw new Error("Missing restored shard directory");
             cpSync(
                 source,
@@ -273,10 +282,10 @@ export async function restoreShardHandoffs(
             );
         } catch (error) {
             console.error(
-                `Missing shard cache: ${prefix}-${shard}: ${error.message}`,
+                `Missing shard handoff: ${prefix}-${shard}: ${error.message}`,
             );
             failed++;
         }
     }
-    if (failed) throw new Error(`Failed to restore ${failed} shard cache(s)`);
+    if (failed) throw new Error(`Failed to restore ${failed} shard handoff(s)`);
 }

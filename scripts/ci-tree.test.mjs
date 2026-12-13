@@ -896,7 +896,7 @@ await test("failed pointer preparation leaves every suite eligible", () => {
         }
     }
 });
-await test("tree reuse is confirmed only after the pointer cache saves", () => {
+await test("tree reuse is confirmed only after the pointer artifact uploads", () => {
     const workflow = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -905,7 +905,7 @@ await test("tree reuse is confirmed only after the pointer cache saves", () => {
         workflow.match(/^    tree-proof:\n(?:^ {8}.*\n|^\n)*/mu)?.[0] ?? "";
     assert.match(job, /reused:.*steps\.confirm-upload\.outputs\.reused/u);
     assert.match(job, /if:.*steps\.upload-proof\.outcome == 'success'/u);
-    assert.match(job, /uses: actions\/cache\/save@/u);
+    assert.match(job, /uses: actions\/upload-artifact@/u);
 });
 
 await test("finds the trusted run among several and falls back on API error", async () => {

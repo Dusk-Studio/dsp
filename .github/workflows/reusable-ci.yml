@@ -278,21 +278,15 @@ jobs:
             - name: Cache Mimir results
               id: upload-proof
               if: ${{ steps.write-proof.outcome == 'success' }}
-              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
+                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
                   path: proof/
-            - name: Verify the proof report cache
-              id: verify-proof-cache
-              if: ${{ steps.upload-proof.outcome == 'success' }}
-              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-              with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
-                  path: proof/
-                  lookup-only: true
-                  fail-on-cache-miss: true
+                  retention-days: 1
+                  include-hidden-files: true
+                  if-no-files-found: error
             - name: Expect Mimir results cache
-              if: ${{ steps.verify-proof-cache.outcome == 'success' }}
+              if: ${{ steps.upload-proof.outcome == 'success' }}
               id: confirm-upload
               run: echo 'reused=true' >> "$GITHUB_OUTPUT"
 
@@ -532,13 +526,16 @@ jobs:
               id: upload-mimir
               if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
               continue-on-error: true
-              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
+                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
                   path: |
                       mimir.json
                       ci-reports/sindri.json
                       .reports/
+                  retention-days: 1
+                  include-hidden-files: true
+                  if-no-files-found: ignore
             - &expect-mimir-results
               name: Expect Mimir results cache
               if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
@@ -905,10 +902,13 @@ jobs:
             - *check-pnpm-store
             - name: Cache browser report
               if: ${{ always() }}
-              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-blob-${{ matrix.shard }}-${{ job.check_run_id }}
+                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-blob-${{ matrix.shard }}-${{ job.check_run_id }}
                   path: ci-reports/browser-blob/
+                  retention-days: 1
+                  include-hidden-files: true
+                  if-no-files-found: ignore
 
     browser-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
@@ -959,14 +959,6 @@ jobs:
                   ref: ${{ job.workflow_sha }}
                   path: dsp-handoffs
                   persist-credentials: false
-            - &bootstrap-cache-action
-              name: Load the pinned cache action
-              if: ${{ env.DSP_CI_REPORT_DIR != '' }}
-              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-              with:
-                  key: dsp-cache-action-${{ github.run_id }}-${{ github.run_attempt }}
-                  path: .dsp-cache-action-bootstrap
-                  lookup-only: true
             - &restore-shard-handoffs
               name: Restore shard caches
               if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' }}
@@ -1107,10 +1099,13 @@ jobs:
             - &upload-shard-results
               name: Cache shard results
               if: ${{ always() }}
-              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}-${{ job.check_run_id }}
+                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}-${{ job.check_run_id }}
                   path: ${{ env.DSP_CI_REPORT_DIR }}/
+                  retention-days: 1
+                  include-hidden-files: true
+                  if-no-files-found: ignore
 
     unit-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
@@ -1147,7 +1142,6 @@ jobs:
               if: ${{ env.DSP_CI_REPORT_DIR != '' }}
               run: echo 'Restore every planned producer cache.'
             - *checkout-handoff-source
-            - *bootstrap-cache-action
             - *restore-shard-handoffs
             - *extract-shard-reports
             - &summarize-shards
@@ -1312,7 +1306,6 @@ jobs:
             - *check-pnpm-store
             - *download-shard-results
             - *checkout-handoff-source
-            - *bootstrap-cache-action
             - *restore-shard-handoffs
             - *extract-shard-reports
             - *summarize-shards

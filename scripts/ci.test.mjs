@@ -33,7 +33,7 @@ const passingResult = {
     exceptionCount: 0,
 };
 
-await test("CI handoffs use cache without artifact storage or cleanup permissions", () => {
+await test("CI handoffs use short-lived artifacts for cross-runner fan-in without cleanup permissions", () => {
     const reusable = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -42,7 +42,8 @@ await test("CI handoffs use cache without artifact storage or cleanup permission
         new URL("../.github/workflows/ci.yml", import.meta.url),
         "utf8",
     );
-    assert.doesNotMatch(reusable, /actions\/(?:upload|download)-artifact/u);
+    assert.match(reusable, /actions\/upload-artifact@/u);
+    assert.match(reusable, /retention-days: 1/u);
     assert.doesNotMatch(reusable, /actions: write/u);
     assert.doesNotMatch(caller, /cleanup:/u);
     assert.match(reusable, /actions\/cache\/save@/u);
@@ -1368,7 +1369,7 @@ await test("shard cache fan-in keeps healthy reports when another producer is mi
                     return root;
                 },
             ),
-            /Failed to restore 1 shard cache/u,
+            /Failed to restore 1 shard handoff/u,
         );
         assert.deepEqual(calls, [
             ["dsp-handoff-123-1-browser-blob-1-10", "ci-reports/browser-blob/"],
@@ -1390,45 +1391,41 @@ await test("shard cache fan-in keeps healthy reports when another producer is mi
     }
 });
 
-await test("cache extraction confines ordinary files and rejects links, traversal and absolute paths", () => {
-    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-cache-tar-"));
-    const archive = join(workspace.path, "cache.tar.gz");
-    const script = fileURLToPath(new URL("./ci-cache-tar.py", import.meta.url));
-    for (const kind of [
-        "file",
-        "symlink",
-        "hardlink",
-        "traversal",
-        "absolute",
-        "device",
-    ]) {
+await test("artifact extraction confines ordinary files and rejects symlinks, traversal and absolute paths", () => {
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-cache-zip-"));
+    const archive = join(workspace.path, "handoff.zip");
+    const script = fileURLToPath(new URL("./ci-cache-zip.py", import.meta.url));
+    for (const kind of ["file", "symlink", "traversal", "absolute", "device"]) {
         const destination = join(workspace.path, kind);
         mkdirSync(destination);
         execFileSync("python3", [
             "-I",
             "-c",
             `
-import io, sys, tarfile
+import stat, sys, zipfile
 archive, kind = sys.argv[1:]
-with tarfile.open(archive, "w:gz") as cache:
-    info = tarfile.TarInfo(".reports/result.txt")
-    if kind == "traversal": info.name = "../escape"
-    if kind == "absolute": info.name = "/tmp/dsp-cache-escape"
-    if kind in ("symlink", "hardlink"):
-        info.type = tarfile.SYMTYPE if kind == "symlink" else tarfile.LNKTYPE
-        info.linkname = "../../escape"
-    elif kind == "device": info.type = tarfile.CHRTYPE
-    else: info.size = 4
-    cache.addfile(info, io.BytesIO(b"safe") if info.isfile() else None)
+with zipfile.ZipFile(archive, "w") as zf:
+    name = ".reports/result.txt"
+    if kind == "traversal": name = "../escape"
+    if kind == "absolute": name = "/tmp/dsp-cache-escape"
+    info = zipfile.ZipInfo(name)
+    if kind == "symlink":
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, "../../escape")
+    elif kind == "device":
+        info.external_attr = (stat.S_IFCHR | 0o600) << 16
+        zf.writestr(info, "")
+    else:
+        info.external_attr = (stat.S_IFREG | 0o644) << 16
+        zf.writestr(info, b"safe")
 `,
             archive,
             kind,
         ]);
         const result = spawnSync(
             "python3",
-            ["-I", script, "-xf", archive, "-z", "-C", destination],
+            ["-I", script, archive, destination],
             {
-                env: { ...process.env, DSP_CACHE_DESTINATION: destination },
                 encoding: "utf8",
             },
         );
@@ -1440,7 +1437,7 @@ with tarfile.open(archive, "w:gz") as cache:
             );
         } else {
             assert.notEqual(result.status, 0);
-            assert.match(result.stderr, /Unsafe cache member/u);
+            assert.match(result.stderr, /Unsafe artifact|rejected:/u);
         }
     }
 });
