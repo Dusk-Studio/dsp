@@ -159,43 +159,39 @@ jobs:
                       let docsOnly = false;
                       if (process.env.SKIP_DOCS_ONLY === 'true') {
                           try {
+                              let base = '';
+                              let head = '';
+                              let allowedStatuses = [];
                               if (context.eventName === 'push') {
-                                  const before = context.payload.before;
-                                  const forced = context.payload.forced === true;
-                                  if (!forced && /^[0-9a-f]{40}$/u.test(before) && !/^0{40}$/u.test(before)) {
-                                      const { data } = await github.rest.repos.compareCommitsWithBasehead({
-                                          owner,
-                                          repo,
-                                          basehead: `${before}...${context.sha}`,
-                                      });
-                                      if (
-                                          data.status === 'ahead' &&
-                                          Array.isArray(data.files) &&
-                                          data.files.length > 0 &&
-                                          data.files.length < 300 &&
-                                          data.files.every(isMd)
-                                      ) {
-                                          docsOnly = true;
-                                          await core.summary
-                                              .addRaw(`All ${data.files.length} changed file(s) are Markdown (.md); skipping CI test jobs.\n`)
-                                              .write();
-                                      }
+                                  if (context.payload.forced !== true) {
+                                      base = context.payload.before ?? '';
+                                      head = context.sha ?? '';
+                                      allowedStatuses = ['ahead'];
                                   }
                               } else if (context.eventName === 'pull_request') {
                                   const pr = context.payload.pull_request;
-                                  if (pr?.number && pr.changed_files > 0 && pr.changed_files < 300) {
-                                      const files = await github.paginate(github.rest.pulls.listFiles, {
-                                          owner,
-                                          repo,
-                                          pull_number: pr.number,
-                                          per_page: 100,
-                                      });
-                                      if (files.length === pr.changed_files && files.every(isMd)) {
-                                          docsOnly = true;
-                                          await core.summary
-                                              .addRaw(`All ${files.length} changed file(s) are Markdown (.md); skipping CI test jobs.\n`)
-                                              .write();
-                                      }
+                                  base = pr?.base?.sha ?? '';
+                                  head = pr?.head?.sha ?? '';
+                                  allowedStatuses = ['ahead', 'diverged'];
+                              }
+                              const validSha = (sha) => /^[0-9a-f]{40}$/u.test(sha) && !/^0{40}$/u.test(sha);
+                              if (validSha(base) && validSha(head)) {
+                                  const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                                      owner,
+                                      repo,
+                                      basehead: `${base}...${head}`,
+                                  });
+                                  if (
+                                      allowedStatuses.includes(data.status) &&
+                                      Array.isArray(data.files) &&
+                                      data.files.length > 0 &&
+                                      data.files.length < 300 &&
+                                      data.files.every(isMd)
+                                  ) {
+                                      docsOnly = true;
+                                      await core.summary
+                                          .addRaw(`All ${data.files.length} changed file(s) are Markdown (.md); skipping CI test jobs.\n`)
+                                          .write();
                                   }
                               }
                           } catch (error) {
