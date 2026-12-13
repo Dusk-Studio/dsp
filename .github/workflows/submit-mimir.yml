@@ -49,12 +49,6 @@ jobs:
                   node-version-file: package.json
                   package-manager-cache: false
             - run: pnpm install --frozen-lockfile --ignore-scripts
-            - name: Load the pinned cache action
-              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-              with:
-                  key: dsp-cache-action-${{ github.run_id }}-${{ github.run_attempt }}
-                  path: .dsp-cache-action-bootstrap
-                  lookup-only: true
             - name: Restore producer handoffs before fetching credentials
               uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
               env:

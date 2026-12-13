@@ -407,10 +407,16 @@ globalThis.fetch = (url) => {
                 output: "",
                 requested: false,
             });
+            const shardEnv = {
+                BROWSER_SHARDS: "1",
+                UNIT_SHARDS: "1",
+                DB_SHARDS: "1",
+                [key.toUpperCase().replace("-", "_")]: String(count),
+            };
             assert.throws(
                 () =>
                     execFileSync("bash", ["-eo", "pipefail", "-c", planner], {
-                        env: { ...env, SHARD_COUNT: String(count) },
+                        env: { ...env, ...shardEnv },
                         stdio: "pipe",
                     }),
                 /Shard count must be an integer from 1 to 256/u,
@@ -852,11 +858,18 @@ await test("failed pointer preparation leaves every suite eligible", () => {
     // Match job blocks by indentation so step conditions cannot satisfy the check.
     for (const job of [
         "gate",
+        "gate-cache",
         "plan",
+        "plan-cache",
+        "browser-shard",
+        "browser-shard-cache",
         "browser",
-        "db-plan",
+        "db-shard",
+        "db-shard-cache",
         "db",
-        "unit-plan",
+        "db-cache",
+        "unit-shard",
+        "unit-shard-cache",
         "unit",
     ]) {
         const block =
@@ -868,7 +881,13 @@ await test("failed pointer preparation leaves every suite eligible", () => {
             /^        needs:(?:\n {12}| )[^\n]*\btree-proof\b/m,
             job,
         );
-        if (job === "gate" || job === "unit-plan" || job === "unit") {
+        if (
+            job === "gate" ||
+            job === "unit-shard" ||
+            job === "unit" ||
+            job === "db-shard" ||
+            job === "db"
+        ) {
             assert.match(
                 block,
                 /^        if: .*needs\.tree-proof\.result != 'success' \|\| needs\.tree-proof\.outputs\.reused != 'true'/m,
@@ -877,7 +896,7 @@ await test("failed pointer preparation leaves every suite eligible", () => {
         }
     }
 });
-await test("tree reuse is confirmed only after the pointer cache saves", () => {
+await test("tree reuse is confirmed only after the pointer artifact uploads", () => {
     const workflow = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -886,7 +905,7 @@ await test("tree reuse is confirmed only after the pointer cache saves", () => {
         workflow.match(/^    tree-proof:\n(?:^ {8}.*\n|^\n)*/mu)?.[0] ?? "";
     assert.match(job, /reused:.*steps\.confirm-upload\.outputs\.reused/u);
     assert.match(job, /if:.*steps\.upload-proof\.outcome == 'success'/u);
-    assert.match(job, /uses: actions\/cache\/save@/u);
+    assert.match(job, /uses: actions\/upload-artifact@/u);
 });
 
 await test("finds the trusted run among several and falls back on API error", async () => {

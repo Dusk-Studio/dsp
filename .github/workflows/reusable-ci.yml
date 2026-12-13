@@ -7,6 +7,26 @@ on:
                 description: Ubuntu runner label
                 type: string
                 required: true
+            light-runner:
+                description: Ubuntu runner label for lightweight control, fan-in and Mimir jobs
+                type: string
+                default: ubuntu-latest
+            gate-runner:
+                description: Optional Ubuntu runner label override for gate jobs
+                type: string
+            unit-runner:
+                description: Optional Ubuntu runner label override for unit test shards
+                type: string
+            db-runner:
+                description: Optional Ubuntu runner label override for database test jobs
+                type: string
+            browser-runner:
+                description: Optional Ubuntu runner label override for browser plan, build and shard jobs
+                type: string
+            skip-docs-only:
+                description: Skip test and Mimir jobs when all changed files are Markdown (.md)
+                type: boolean
+                default: true
             postgres:
                 description: Start disposable Postgres and Redis for the test fixtures
                 type: boolean
@@ -83,18 +103,132 @@ permissions:
 
 jobs:
     tree-proof:
-        name: reuse PR CI results
-        if: ${{ !inputs.tool-mode && inputs.main-tree-skip && github.event_name == 'push' }}
+        name: ${{ !inputs.tool-mode && inputs.main-tree-skip && github.event_name == 'push' && 'reuse PR CI results' || 'prepare' }}
+        if: ${{ !inputs.tool-mode || (inputs.skip-docs-only && (github.event_name == 'push' || github.event_name == 'pull_request')) }}
         permissions:
             actions: read
             contents: read
             pull-requests: read
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
         timeout-minutes: 5
         outputs:
             reused: ${{ steps.confirm-upload.outputs.reused }}
+            docs-only: ${{ steps.preflight.outputs.docs-only }}
+            browser-shards: ${{ steps.shards.outputs.browser }}
+            unit-shards: ${{ steps.shards.outputs.unit }}
+            db-shards: ${{ steps.shards.outputs.db }}
         steps:
+            - &plan-shards
+              name: Plan shard matrices
+              id: shards
+              if: ${{ !inputs.tool-mode }}
+              shell: bash
+              env:
+                  BROWSER_SHARDS: ${{ inputs.browser-shards }}
+                  UNIT_SHARDS: ${{ inputs.unit-shards }}
+                  DB_SHARDS: ${{ inputs.db-shards }}
+              run: |
+                  plan() {
+                      jq -cn --argjson count "$1" '
+                          $count | if . >= 1 and . <= 256 and floor == . then
+                              [range(1; . + 1)]
+                          else
+                              error("Shard count must be an integer from 1 to 256")
+                          end
+                      '
+                  }
+                  browser=$(plan "$BROWSER_SHARDS")
+                  unit=$(plan "$UNIT_SHARDS")
+                  db=$(plan "$DB_SHARDS")
+                  printf 'browser=%s\nunit=%s\ndb=%s\n' "$browser" "$unit" "$db" >> "$GITHUB_OUTPUT"
+            - name: Check docs-only diff and PR proof eligibility
+              id: preflight
+              if: ${{ inputs.skip-docs-only || (!inputs.tool-mode && inputs.main-tree-skip && github.event_name == 'push') }}
+              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+              env:
+                  SKIP_DOCS_ONLY: ${{ inputs.skip-docs-only }}
+                  CHECK_TREE_PROOF: ${{ !inputs.tool-mode && inputs.main-tree-skip && github.event_name == 'push' }}
+              with:
+                  script: |
+                      const { owner, repo } = context.repo;
+                      const isMd = (file) =>
+                          typeof file?.filename === 'string' &&
+                          file.filename.endsWith('.md') &&
+                          (!file.previous_filename || file.previous_filename.endsWith('.md'));
+
+                      let docsOnly = false;
+                      if (process.env.SKIP_DOCS_ONLY === 'true') {
+                          try {
+                              let base = '';
+                              let head = '';
+                              let allowedStatuses = [];
+                              if (context.eventName === 'push') {
+                                  if (context.payload.forced !== true) {
+                                      base = context.payload.before ?? '';
+                                      head = context.sha ?? '';
+                                      allowedStatuses = ['ahead'];
+                                  }
+                              } else if (context.eventName === 'pull_request') {
+                                  const pr = context.payload.pull_request;
+                                  base = pr?.base?.sha ?? '';
+                                  head = pr?.head?.sha ?? '';
+                                  allowedStatuses = ['ahead', 'diverged'];
+                              }
+                              const validSha = (sha) => /^[0-9a-f]{40}$/u.test(sha) && !/^0{40}$/u.test(sha);
+                              if (validSha(base) && validSha(head)) {
+                                  const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                                      owner,
+                                      repo,
+                                      basehead: `${base}...${head}`,
+                                  });
+                                  if (
+                                      allowedStatuses.includes(data.status) &&
+                                      Array.isArray(data.files) &&
+                                      data.files.length > 0 &&
+                                      data.files.length < 300 &&
+                                      data.files.every(isMd)
+                                  ) {
+                                      docsOnly = true;
+                                      await core.summary
+                                          .addRaw(`All ${data.files.length} changed file(s) are Markdown (.md); skipping CI test jobs.\n`)
+                                          .write();
+                                  }
+                              }
+                          } catch (error) {
+                              core.notice(`Docs-only check fell back to full CI: ${error.message}`);
+                          }
+                      }
+                      core.setOutput('docs-only', docsOnly ? 'true' : 'false');
+
+                      let checkProof = false;
+                      if (!docsOnly && process.env.CHECK_TREE_PROOF === 'true' && context.payload.forced !== true) {
+                          try {
+                              const repoId = Number(process.env.GITHUB_REPOSITORY_ID);
+                              const { data: pulls } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                                  owner,
+                                  repo,
+                                  commit_sha: context.sha,
+                                  per_page: 100,
+                              });
+                              checkProof = Array.isArray(pulls) && pulls.some(
+                                  (pull) =>
+                                      pull?.state === 'closed' &&
+                                      Boolean(pull.merged_at) &&
+                                      pull.merge_commit_sha === context.sha &&
+                                      pull.base?.repo?.id === repoId &&
+                                      pull.head?.repo?.id === repoId &&
+                                      /^[a-f0-9]{40}$/u.test(pull.head?.sha ?? ''),
+                              );
+                              if (!checkProof) {
+                                  core.info('No merged PR associated with push commit; skipping PR tree-proof lookup.');
+                              }
+                          } catch (error) {
+                              core.notice(`PR lookup fell back to full CI: ${error.message}`);
+                          }
+                      }
+                      core.setOutput('check-proof', checkProof ? 'true' : 'false');
             - name: Check out the push
+              if: ${{ steps.preflight.outputs.check-proof == 'true' }}
               continue-on-error: true
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
@@ -102,7 +236,7 @@ jobs:
                   fetch-depth: 2
                   persist-credentials: false
             - name: Check out the reusable workflow source
-              if: &lookup-ok ${{ !contains(steps.*.outcome, 'failure') }}
+              if: &lookup-ok ${{ steps.preflight.outputs.check-proof == 'true' && !contains(steps.*.outcome, 'failure') }}
               continue-on-error: true
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
               with:
@@ -144,32 +278,26 @@ jobs:
             - name: Cache Mimir results
               id: upload-proof
               if: ${{ steps.write-proof.outcome == 'success' }}
-              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
+                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
                   path: proof/
-            - name: Verify the proof report cache
-              id: verify-proof-cache
-              if: ${{ steps.upload-proof.outcome == 'success' }}
-              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-              with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
-                  path: proof/
-                  lookup-only: true
-                  fail-on-cache-miss: true
+                  retention-days: 1
+                  include-hidden-files: true
+                  if-no-files-found: error
             - name: Expect Mimir results cache
-              if: ${{ steps.verify-proof-cache.outcome == 'success' }}
+              if: ${{ steps.upload-proof.outcome == 'success' }}
               id: confirm-upload
               run: echo 'reused=true' >> "$GITHUB_OUTPUT"
 
     gate:
         needs: tree-proof
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'gate (uncached job)' || 'gate' }}
-        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions:
             contents: read
             pull-requests: read
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.gate-runner || inputs.runner }}
         timeout-minutes: ${{ inputs.tool-mode && inputs.db-timeout-minutes || 20 }}
         outputs: &gate-test-evidence
             tested-commit: ${{ steps.gate-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
@@ -398,13 +526,16 @@ jobs:
               id: upload-mimir
               if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
               continue-on-error: true
-              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
+                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
                   path: |
                       mimir.json
                       ci-reports/sindri.json
                       .reports/
+                  retention-days: 1
+                  include-hidden-files: true
+                  if-no-files-found: ignore
             - &expect-mimir-results
               name: Expect Mimir results cache
               if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
@@ -423,11 +554,11 @@ jobs:
     gate-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'gate' || 'gate (cached job)' }}
         needs: tree-proof
-        if: ${{ !cancelled() && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: &cache-permissions
             contents: read
             id-token: write
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.gate-runner || inputs.runner }}
         timeout-minutes: ${{ inputs.tool-mode && inputs.db-timeout-minutes || 20 }}
         outputs: *gate-test-evidence
         env: *gate-env
@@ -435,42 +566,24 @@ jobs:
         steps: *gate-steps
 
     plan:
-        name: browser plan
+        name: ${{ (inputs.browser-build-command != '' && inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser plan (uncached job)' || 'browser plan' }}
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (inputs.browser-plan-command != '' || inputs.browser-build-command != '') && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(inputs.browser-build-command != '' && inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: &read-contents
             contents: read
-        runs-on: ${{ inputs.runner }}
-        timeout-minutes: ${{ (inputs.browser-build-command != '' || inputs.browser-plan-command != '') && 30 || 360 }}
-        env:
-            SHARD_COUNT: ${{ inputs.browser-shards }}
-            DSP_CI_AGGREGATE_ONLY: ${{ inputs.browser-build-command == '' && inputs.browser-plan-command == '' && 'true' || '' }}
-        outputs:
-            shards: ${{ steps.shards.outputs.shards }}
+        runs-on: ${{ inputs.browser-runner || inputs.runner }}
+        timeout-minutes: 30
+        outputs: &plan-outputs
             plan-attempt: ${{ steps.browser-plan.outputs.attempt }}
             plan-job: ${{ steps.browser-plan.outputs.job }}
             build-attempt: ${{ steps.package.outputs.attempt }}
             build-job: ${{ steps.package.outputs.job }}
-        steps:
-            - &plan-shards
-              id: shards
-              shell: bash
-              run: |
-                  shards=$(jq -cn --argjson count "$SHARD_COUNT" '
-                      $count | if . >= 1 and . <= 256 and floor == . then
-                          [range(1; . + 1)]
-                      else
-                          error("Shard count must be an integer from 1 to 256")
-                      end
-                  ')
-                  echo "shards=$shards" >> "$GITHUB_OUTPUT"
-
+        steps: &plan-steps
             - *checkout
             - *setup-pnpm
             - *setup-node
             - *setup-bun
-            - if: ${{ inputs.browser-build-command != '' || inputs.browser-plan-command != '' }}
-              run: pnpm install --frozen-lockfile
+            - run: pnpm install --frozen-lockfile
             - name: Discover browser cases
               id: browser-plan
               if: ${{ inputs.browser-plan-command != '' }}
@@ -492,6 +605,11 @@ jobs:
               with:
                   key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-plan-${{ job.check_run_id }}
                   path: .dsp-browser-plan/
+            - *prepare-turbo-cache
+            - *fetch-turbo-cache
+            - *fetch-turbo-cache-team
+            - *fetch-turbo-cache-token
+            - *fetch-turbo-cache-signature
             - name: Build and package browser outputs
               id: package
               if: ${{ inputs.browser-build-command != '' }}
@@ -516,6 +634,42 @@ jobs:
                   if (( ${#paths[@]} == 0 )); then
                       echo '::error::Set browser-build-paths to the outputs of the browser build.'
                       exit 1
+                  fi
+
+                  if [[ '${{ endsWith(github.job, '-cache') }}' == true ]]; then
+                      unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+                      directory="$GITHUB_WORKSPACE/.git/dsp-cache-env"
+                      declare -A credentials
+                      for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
+                          data=$(<"$directory/$key")
+                          prefix="$key='"
+                          if [[ "$data" != "$prefix"*"'" ]]; then
+                              echo "::error::Could not read the $key cache setting."
+                              exit 1
+                          fi
+                          value=${data#"$prefix"}
+                          value=${value%"'"}
+                          if [[ -z "$value" || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+                              echo "::error::$key must be a nonempty single line."
+                              exit 1
+                          fi
+                          printf '::add-mask::%s\n' "${value//%/%25}"
+                          credentials[$key]=$value
+                          unlink "$directory/$key"
+                      done
+                      rmdir "$directory"
+                      if (( ${#credentials[TURBO_REMOTE_CACHE_SIGNATURE_KEY]} < 32 )); then
+                          echo "::error::Turbo cache signature key must have at least 32 characters."
+                          exit 1
+                      fi
+                      . /etc/os-release
+                      runtime="$RUNNER_OS/$RUNNER_ARCH/$ID/${VERSION_ID:-rolling}/$(node --version)/$(bun --version)"
+                      for key in "${!credentials[@]}"; do
+                          export "$key=${credentials[$key]}"
+                          export "DSP_$key=${credentials[$key]}"
+                      done
+                      export DSP_TURBO_CACHE='local:rw,remote:rw'
+                      export DSP_CI_TEST_RUNTIME="$runtime"
                   fi
 
                   commit=$(git rev-parse --verify HEAD)
@@ -601,22 +755,32 @@ jobs:
                   key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-build-${{ job.check_run_id }}
                   path: .dsp-browser-build-archive/
 
+    plan-cache:
+        name: ${{ (inputs.browser-build-command != '' && inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser plan' || 'browser plan (cached job)' }}
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && inputs.browser-build-command != '' && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        permissions: *cache-permissions
+        runs-on: ${{ inputs.browser-runner || inputs.runner }}
+        timeout-minutes: 30
+        outputs: *plan-outputs
+        steps: *plan-steps
+
     # A matrix emitted before a failed build lets each shard report the build failure.
     browser-shard:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser-shard (uncached job)' || format('browser-shard ({0})', matrix.shard) }}
-        needs: plan
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        needs: [tree-proof, plan, plan-cache]
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.browser-shards != '' && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((inputs.browser-plan-command == '' && inputs.browser-build-command == '') || needs.plan.result == 'success' || needs.plan-cache.result == 'success' || inputs.browser-build-command != '') && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *read-contents
         strategy: &browser-strategy
             fail-fast: false
             matrix:
-                shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+                shard: ${{ fromJSON(needs.tree-proof.outputs.browser-shards) }}
         env: &browser-shard-env
             CI_TREE_PROOF: *tree-proof-fallback
             CI_BROWSER_SHARD: ${{ matrix.shard }}/${{ inputs.browser-shards }}
             DSP_CI_REPORT_DIR: ci-reports/browser-blob
             DSP_CI_TEST_KIND: browser
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.browser-runner || inputs.runner }}
         timeout-minutes: 30
         services: &test-services
             postgres:
@@ -637,7 +801,7 @@ jobs:
                   POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
               run: *tune-postgres-run
             - name: Require the browser build to pass
-              if: ${{ inputs.browser-build-command != '' && (needs.plan.result != 'success' || needs.plan.outputs.build-attempt == '') }}
+              if: ${{ inputs.browser-build-command != '' && ((needs.plan-cache.result != 'success' && needs.plan.result != 'success') || (needs.plan-cache.outputs.build-attempt == '' && needs.plan.outputs.build-attempt == '')) }}
               run: |
                   echo '::error::The required browser build did not produce a cache handoff.'
                   exit 1
@@ -650,7 +814,7 @@ jobs:
               if: ${{ inputs.browser-plan-command != '' }}
               uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ needs.plan.outputs.plan-attempt }}-browser-plan-${{ needs.plan.outputs.plan-job }}
+                  key: dsp-handoff-${{ github.run_id }}-${{ needs.plan-cache.outputs.plan-attempt || needs.plan.outputs.plan-attempt }}-browser-plan-${{ needs.plan-cache.outputs.plan-job || needs.plan.outputs.plan-job }}
                   path: .dsp-browser-plan/
                   fail-on-cache-miss: true
             - name: Verify browser plan
@@ -663,14 +827,14 @@ jobs:
               if: ${{ inputs.browser-build-command != '' }}
               uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ needs.plan.outputs.build-attempt }}-browser-build-${{ needs.plan.outputs.build-job }}
+                  key: dsp-handoff-${{ github.run_id }}-${{ needs.plan-cache.outputs.build-attempt || needs.plan.outputs.build-attempt }}-browser-build-${{ needs.plan-cache.outputs.build-job || needs.plan.outputs.build-job }}
                   path: .dsp-browser-build-archive/
                   fail-on-cache-miss: true
             - name: Verify and extract browser build
               if: ${{ inputs.browser-build-command != '' }}
               shell: bash
               env:
-                  BUILD_ATTEMPT: ${{ needs.plan.outputs.build-attempt }}
+                  BUILD_ATTEMPT: ${{ needs.plan-cache.outputs.build-attempt || needs.plan.outputs.build-attempt }}
               run: |
                   archive=".dsp-browser-build-archive"
                   commit=$(git rev-parse --verify HEAD)
@@ -738,27 +902,30 @@ jobs:
             - *check-pnpm-store
             - name: Cache browser report
               if: ${{ always() }}
-              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-blob-${{ matrix.shard }}-${{ job.check_run_id }}
+                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-blob-${{ matrix.shard }}-${{ job.check_run_id }}
                   path: ci-reports/browser-blob/
+                  retention-days: 1
+                  include-hidden-files: true
+                  if-no-files-found: ignore
 
     browser-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
-        needs: plan
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.plan.result == 'success' || (inputs.browser-build-command != '' && needs.plan.outputs.shards != '')) && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        needs: [tree-proof, plan, plan-cache]
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.browser-shards != '' && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((inputs.browser-plan-command == '' && inputs.browser-build-command == '') || needs.plan.result == 'success' || needs.plan-cache.result == 'success' || inputs.browser-build-command != '') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *cache-permissions
         strategy: *browser-strategy
         env: *browser-shard-env
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.browser-runner || inputs.runner }}
         timeout-minutes: 30
         services: *test-services
         steps: *browser-shard-steps
 
     browser:
         name: browser
-        needs: [tree-proof, plan, browser-shard, browser-shard-cache]
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+        needs: [tree-proof, plan, plan-cache, browser-shard, browser-shard-cache]
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
         permissions:
             actions: read
             contents: read
@@ -767,13 +934,13 @@ jobs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
             DSP_CI_AGGREGATE_ONLY: ${{ ((!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty')) && 'true' || '' }}
-            DSP_CI_SHARDS: ${{ needs.plan.outputs.shards || '[]' }}
+            DSP_CI_SHARDS: ${{ needs.tree-proof.outputs.browser-shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: browser-blob
             DSP_CI_TEST_KIND: browser
             DSP_CI_REPORT_DIR: ${{ ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && 'ci-reports/browser-blob' || '' }}
             DSP_CI_SHARD_RESULT: ${{ needs.browser-shard-cache.result != 'skipped' && needs.browser-shard-cache.result || needs.browser-shard.result }}
             DSP_CI_FLATTEN_REPORTS: "1"
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
         timeout-minutes: 20
         steps:
             - name: Summarize the empty browser plan
@@ -792,14 +959,6 @@ jobs:
                   ref: ${{ job.workflow_sha }}
                   path: dsp-handoffs
                   persist-credentials: false
-            - &bootstrap-cache-action
-              name: Load the pinned cache action
-              if: ${{ env.DSP_CI_REPORT_DIR != '' }}
-              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-              with:
-                  key: dsp-cache-action-${{ github.run_id }}-${{ github.run_attempt }}
-                  path: .dsp-cache-action-bootstrap
-                  lookup-only: true
             - &restore-shard-handoffs
               name: Restore shard caches
               if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' }}
@@ -887,35 +1046,22 @@ jobs:
                   echo "commit=$tested_commit" >> "$GITHUB_OUTPUT"
             - *check-pnpm-store
 
-    unit-plan:
-        name: unit plan
-        needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
-        permissions: *read-contents
-        runs-on: ${{ inputs.runner }}
-        env:
-            SHARD_COUNT: ${{ inputs.unit-shards }}
-        outputs:
-            shards: ${{ steps.shards.outputs.shards }}
-        steps:
-            - *plan-shards
-
     unit-shard:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
-        needs: unit-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.unit-shards != '' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *read-contents
         strategy: &unit-strategy
             fail-fast: false
             matrix:
-                shard: ${{ fromJSON(needs.unit-plan.outputs.shards) }}
+                shard: ${{ fromJSON(needs.tree-proof.outputs.unit-shards) }}
         env: &unit-shard-env
             CI_TREE_PROOF: *tree-proof-fallback
             CI_UNIT_SHARD: ${{ matrix.shard }}/${{ inputs.unit-shards }}
             DSP_CI_REPORT_DIR: ci-reports/unit
             DSP_CI_ARTIFACT_PREFIX: unit-results
             DSP_CI_TEST_KIND: unit
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.unit-runner || inputs.runner }}
         timeout-minutes: 20
         steps: &unit-shard-steps
             - *checkout
@@ -953,39 +1099,42 @@ jobs:
             - &upload-shard-results
               name: Cache shard results
               if: ${{ always() }}
-              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
               with:
-                  key: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}-${{ job.check_run_id }}
+                  name: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}-${{ job.check_run_id }}
                   path: ${{ env.DSP_CI_REPORT_DIR }}/
+                  retention-days: 1
+                  include-hidden-files: true
+                  if-no-files-found: ignore
 
     unit-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
-        needs: unit-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.unit-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.unit-shards != '' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *cache-permissions
         strategy: *unit-strategy
         env: *unit-shard-env
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.unit-runner || inputs.runner }}
         timeout-minutes: 20
         steps: *unit-shard-steps
 
     unit:
         name: unit
-        needs: [tree-proof, unit-plan, unit-shard, unit-shard-cache]
-        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
+        needs: [tree-proof, unit-shard, unit-shard-cache]
+        if: ${{ always() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
         permissions: &read-handoffs
             actions: read
             contents: read
         outputs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
-            DSP_CI_SHARDS: ${{ needs.unit-plan.outputs.shards || '[]' }}
+            DSP_CI_SHARDS: ${{ needs.tree-proof.outputs.unit-shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: unit-results
             DSP_CI_REPORT_DIR: ci-reports/unit
             DSP_CI_TEST_KIND: unit
             DSP_CI_TEST_LABEL: Unit
             DSP_CI_SHARD_RESULT: ${{ needs.unit-shard-cache.result != 'skipped' && needs.unit-shard-cache.result || needs.unit-shard.result }}
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
         timeout-minutes: 5
         steps:
             - &download-shard-results
@@ -993,7 +1142,6 @@ jobs:
               if: ${{ env.DSP_CI_REPORT_DIR != '' }}
               run: echo 'Restore every planned producer cache.'
             - *checkout-handoff-source
-            - *bootstrap-cache-action
             - *restore-shard-handoffs
             - *extract-shard-reports
             - &summarize-shards
@@ -1043,35 +1191,22 @@ jobs:
                   exit "$failed"
             - *require-tested-shards
 
-    db-plan:
-        name: db plan
-        needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.db-shards != 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
-        permissions: *read-contents
-        runs-on: ${{ inputs.runner }}
-        env:
-            SHARD_COUNT: ${{ inputs.db-shards }}
-        outputs:
-            shards: ${{ steps.shards.outputs.shards }}
-        steps:
-            - *plan-shards
-
     db-shard:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'db-shard (uncached job)' || format('db-shard ({0})', matrix.shard) }}
-        needs: db-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 }}
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.db-shards != '' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *read-contents
         strategy: &db-strategy
             fail-fast: false
             matrix:
-                shard: ${{ fromJSON(needs.db-plan.outputs.shards) }}
+                shard: ${{ fromJSON(needs.tree-proof.outputs.db-shards) }}
         env: &db-shard-env
             CI_TREE_PROOF: *tree-proof-fallback
             CI_DB_SHARD: ${{ matrix.shard }}/${{ inputs.db-shards }}
             DSP_CI_REPORT_DIR: ci-reports/db
             DSP_CI_ARTIFACT_PREFIX: db-results
             DSP_CI_TEST_KIND: db
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.db-runner || inputs.runner }}
         timeout-minutes: ${{ inputs.db-timeout-minutes }}
         services: *test-services
         steps: &db-shard-steps
@@ -1102,12 +1237,12 @@ jobs:
 
     db-shard-cache:
         name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('db-shard ({0})', matrix.shard) || 'db-shard (cached job)' }}
-        needs: db-plan
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.db-plan.result == 'success' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 }}
+        needs: tree-proof
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.db-shards != '' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *cache-permissions
         strategy: *db-strategy
         env: *db-shard-env
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.db-runner || inputs.runner }}
         timeout-minutes: ${{ inputs.db-timeout-minutes }}
         services: *test-services
         steps: *db-shard-steps
@@ -1115,9 +1250,9 @@ jobs:
     db:
         permissions: *read-handoffs
         name: db
-        needs: [tree-proof, db-plan, db-shard, db-shard-cache, db-cache]
-        if: ${{ always() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
-        runs-on: ${{ inputs.runner }}
+        needs: [tree-proof, db-shard, db-shard-cache, db-cache]
+        if: ${{ always() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
+        runs-on: ${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && (inputs.light-runner || 'ubuntu-latest') || inputs.db-runner || inputs.runner }}
         timeout-minutes: ${{ inputs.db-timeout-minutes }}
         outputs:
             tested-commit: >-
@@ -1127,7 +1262,7 @@ jobs:
         env:
             CI_TREE_PROOF: *tree-proof-fallback
             DSP_CI_AGGREGATE_ONLY: ${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && 'true' || '' }}
-            DSP_CI_SHARDS: ${{ needs.db-plan.outputs.shards || '[]' }}
+            DSP_CI_SHARDS: ${{ needs.tree-proof.outputs.db-shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: db-results
             DSP_CI_REPORT_DIR: ${{ inputs.db-shards != 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') && 'ci-reports/db' || '' }}
             DSP_CI_TEST_KIND: db
@@ -1171,7 +1306,6 @@ jobs:
             - *check-pnpm-store
             - *download-shard-results
             - *checkout-handoff-source
-            - *bootstrap-cache-action
             - *restore-shard-handoffs
             - *extract-shard-reports
             - *summarize-shards
@@ -1180,11 +1314,11 @@ jobs:
     db-cache:
         name: db tests with Turbo cache
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards == 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards == 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *cache-permissions
         outputs:
             tested-commit: ${{ steps.db-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.db-runner || inputs.runner }}
         timeout-minutes: ${{ inputs.db-timeout-minutes }}
         env:
             CI_TREE_PROOF: *tree-proof-fallback
@@ -1225,7 +1359,7 @@ jobs:
                 needs.unit.result == 'success' &&
                 needs.browser.result == 'success' }}
         permissions: *read-contents
-        runs-on: ${{ inputs.runner }}
+        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
         timeout-minutes: 5
         steps:
             - name: Check out the reusable workflow source
@@ -1313,6 +1447,7 @@ jobs:
         # DSP's local reusable call follows the caller commit, including on PRs.
         if: >-
             ${{ !cancelled() && inputs.submit-mimir-results &&
+                needs.tree-proof.outputs.docs-only != 'true' &&
                 (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
                 (github.repository != 'Dusk-Studio/dsp' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         permissions:
@@ -1321,5 +1456,5 @@ jobs:
             id-token: write
         uses: ./.github/workflows/submit-mimir.yml
         with:
-            runner: ${{ inputs.runner }}
+            runner: ${{ inputs.light-runner || 'ubuntu-latest' }}
             mimir-url: ${{ inputs.mimir-url }}

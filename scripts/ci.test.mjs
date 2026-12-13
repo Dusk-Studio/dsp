@@ -33,7 +33,7 @@ const passingResult = {
     exceptionCount: 0,
 };
 
-await test("CI handoffs use cache without artifact storage or cleanup permissions", () => {
+await test("CI handoffs use short-lived artifacts for cross-runner fan-in without cleanup permissions", () => {
     const reusable = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -42,7 +42,8 @@ await test("CI handoffs use cache without artifact storage or cleanup permission
         new URL("../.github/workflows/ci.yml", import.meta.url),
         "utf8",
     );
-    assert.doesNotMatch(reusable, /actions\/(?:upload|download)-artifact/u);
+    assert.match(reusable, /actions\/upload-artifact@/u);
+    assert.match(reusable, /retention-days: 1/u);
     assert.doesNotMatch(reusable, /actions: write/u);
     assert.doesNotMatch(caller, /cleanup:/u);
     assert.match(reusable, /actions\/cache\/save@/u);
@@ -122,33 +123,39 @@ await test("fork PRs select jobs without Turbo cache OIDC", () => {
 await test("the opt-in browser build follows the plan and feeds both shard jobs", () => {
     const workflow = browserBuildWorkflow();
     const producer = workflow.job("plan");
-    assert.match(producer, /^        name: browser plan$/mu);
     assert.match(producer, /^        needs: tree-proof$/mu);
-    assert.match(producer, /^        runs-on: \$\{\{ inputs.runner \}\}$/mu);
     assert.match(
         producer,
-        /if: .*inputs\.browser-build-command != '' .*\n +run: pnpm install --frozen-lockfile/u,
+        /^        runs-on: \$\{\{ inputs\.browser-runner \|\| inputs\.runner \}\}$/mu,
     );
+    assert.match(producer, /run: pnpm install --frozen-lockfile/u);
     assert.match(
         producer,
         /key: dsp-handoff-\$\{\{ github.run_id \}\}-\$\{\{ github.run_attempt \}\}-browser-build-\$\{\{ job.check_run_id \}\}/u,
     );
+    const cachedProducer = workflow.job("plan-cache");
+    assert.match(cachedProducer, /^        needs: tree-proof$/mu);
+    assert.match(cachedProducer, /^        permissions: \*cache-permissions$/mu);
+    assert.match(cachedProducer, /^        steps: \*plan-steps$/mu);
     for (const name of ["browser-shard", "browser-shard-cache"]) {
         const shard = workflow.job(name);
-        assert.match(shard, /^        needs: plan$/mu);
         assert.match(
             shard,
-            /^        if: .*needs\.plan\.result == 'success' \|\| \(inputs\.browser-build-command != '' && needs\.plan\.outputs\.shards != ''\)/mu,
+            /^        needs: \[tree-proof, plan, plan-cache\]$/mu,
+        );
+        assert.match(
+            shard,
+            /^        if: .*\(\(inputs\.browser-plan-command == '' && inputs\.browser-build-command == ''\) \|\| needs\.plan\.result == 'success' \|\| needs\.plan-cache\.result == 'success' \|\| inputs\.browser-build-command != ''\)/mu,
         );
     }
     const shard = workflow.job("browser-shard");
     assert.match(
         shard,
-        /if: .*inputs\.browser-build-command != '' && \(needs\.plan\.result != 'success' \|\| needs\.plan\.outputs\.build-attempt == ''\)/u,
+        /if: .*inputs\.browser-build-command != '' && \(\(needs\.plan-cache\.result != 'success' && needs\.plan\.result != 'success'\) \|\| \(needs\.plan-cache\.outputs\.build-attempt == '' && needs\.plan\.outputs\.build-attempt == ''\)\)/u,
     );
     assert.match(
         shard,
-        /key: dsp-handoff-\$\{\{ github.run_id \}\}-\$\{\{ needs.plan.outputs.build-attempt \}\}-browser-build-\$\{\{ needs.plan.outputs.build-job \}\}/u,
+        /key: dsp-handoff-\$\{\{ github.run_id \}\}-\$\{\{ needs.plan-cache.outputs.build-attempt \|\| needs.plan.outputs.build-attempt \}\}-browser-build-\$\{\{ needs.plan-cache.outputs.build-job \|\| needs.plan.outputs.build-job \}\}/u,
     );
     assert.ok(
         shard.indexOf("Verify and extract browser build") <
@@ -388,7 +395,7 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
         assert.ok(expression, `${name}.${field}`);
         const condition = expression
             .replace(
-                /\b(inputs|needs)\.([\w-]+)/gu,
+                /\b(inputs|needs|outputs)\.([\w-]+)/gu,
                 (_, context, key) => `${context}[${JSON.stringify(key)}]`,
             )
             .replace("github.event.pull_request.labels.*.name", "[]");
@@ -407,20 +414,57 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
     };
     const inputs = {
         "main-tree-skip": true,
+        "skip-docs-only": true,
         "browser-selection": "empty",
         "db-selection": "empty",
         "db-shards": 8,
         "browser-shards": 6,
+        "unit-shards": 2,
+        "browser-plan-command": "",
+        "browser-build-command": "",
         "tool-mode": false,
         "turbo-remote-cache": false,
     };
     const needs = {
-        "tree-proof": { result: "success", outputs: { reused: "" } },
+        "tree-proof": {
+            result: "success",
+            outputs: {
+                reused: "",
+                "docs-only": "false",
+                "browser-shards": "[1,2,3,4,5,6]",
+                "unit-shards": "[1,2]",
+                "db-shards": "[1,2,3,4,5,6,7,8]",
+            },
+        },
         "db-cache": { result: "skipped" },
-        "db-plan": { result: "success" },
-        plan: { result: "success" },
+        plan: { result: "skipped" },
+        "plan-cache": { result: "skipped" },
     };
-    for (const name of ["plan", "db-plan", "browser-shard", "db-shard"]) {
+    assert.equal(
+        evaluate("plan", "if", inputs, needs),
+        false,
+        "plan skipped without commands",
+    );
+    assert.equal(
+        evaluate("plan-cache", "if", inputs, needs),
+        false,
+        "plan-cache skipped without commands",
+    );
+    assert.equal(
+        evaluate(
+            "plan-cache",
+            "if",
+            {
+                ...inputs,
+                "browser-build-command": "pnpm ci:browser:build",
+                "turbo-remote-cache": true,
+            },
+            needs,
+        ),
+        true,
+        "plan-cache runs when browser-build-command and turbo-remote-cache are set",
+    );
+    for (const name of ["browser-shard", "db-shard", "unit-shard"]) {
         assert.equal(evaluate(name, "if", inputs, needs), true, name);
     }
     for (const [name, directory] of [
@@ -438,15 +482,39 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
         "gate",
         "gate-cache",
         "plan",
-        "unit-plan",
-        "db-plan",
+        "plan-cache",
+        "browser-shard",
+        "unit-shard",
+        "db-shard",
         "db",
         "db-cache",
         "browser",
+        "unit",
     ]) {
         assert.equal(evaluate(name, "if", inputs, needs), false, name);
     }
     needs["tree-proof"].outputs.reused = "";
+    needs["tree-proof"].outputs["docs-only"] = "true";
+    for (const name of [
+        "gate",
+        "gate-cache",
+        "plan",
+        "plan-cache",
+        "browser-shard",
+        "unit-shard",
+        "db-shard",
+        "db",
+        "db-cache",
+        "browser",
+        "unit",
+    ]) {
+        assert.equal(
+            evaluate(name, "if", inputs, needs),
+            false,
+            `docs-only skips ${name}`,
+        );
+    }
+    needs["tree-proof"].outputs["docs-only"] = "false";
     const shell = (anchor) => {
         const step = source.match(
             new RegExp(`^ {12}- &${anchor}\\n(?:^ {14}.*\\n)+`, "m"),
@@ -456,21 +524,31 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
         return script;
     };
     using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-ci-fallback-"));
+    const shardOutput = join(workspace.path, "shards-output");
+    execFileSync("bash", ["-eo", "pipefail", "-c", shell("plan-shards")], {
+        env: {
+            ...process.env,
+            BROWSER_SHARDS: "6",
+            UNIT_SHARDS: "2",
+            DB_SHARDS: "8",
+            GITHUB_OUTPUT: shardOutput,
+        },
+    });
+    const parsedShards = Object.fromEntries(
+        readFileSync(shardOutput, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => {
+                const [k, v] = line.split("=");
+                return [k, JSON.parse(v)];
+            }),
+    );
     for (const [kind, prefix, count] of [
         ["db", "db-results", 8],
         ["browser", "browser-blob", 6],
     ]) {
         const output = join(workspace.path, `${kind}-output`);
-        execFileSync("bash", ["-eo", "pipefail", "-c", shell("plan-shards")], {
-            env: {
-                ...process.env,
-                SHARD_COUNT: String(count),
-                GITHUB_OUTPUT: output,
-            },
-        });
-        const shards = JSON.parse(
-            readFileSync(output, "utf8").trim().slice("shards=".length),
-        );
+        const shards = parsedShards[kind];
         assert.deepEqual(
             shards,
             Array.from({ length: count }, (_, index) => index + 1),
@@ -514,12 +592,12 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
         true,
     );
     needs["tree-proof"].outputs.reused = "true";
-    for (const name of ["plan", "db-plan", "browser", "db"]) {
+    for (const name of ["plan", "browser-shard", "db-shard", "browser", "db"]) {
         assert.equal(evaluate(name, "if", inputs, needs), false, name);
     }
     needs["tree-proof"].outputs.reused = "";
     inputs["main-tree-skip"] = false;
-    for (const name of ["plan", "db-plan"]) {
+    for (const name of ["browser-shard", "db-shard"]) {
         assert.equal(evaluate(name, "if", inputs, needs), false, name);
     }
 });
@@ -613,7 +691,7 @@ if (turbo) {
     assert.equal(readFileSync(envFile, "utf8"), "");
 });
 
-await test("DSP uses hosted ARM and reusable jobs use the input", () => {
+await test("DSP uses hosted ARM and reusable jobs use runner inputs or light-runner", () => {
     const read = (file) =>
         readFileSync(
             new URL(`../.github/workflows/${file}.yml`, import.meta.url),
@@ -623,12 +701,40 @@ await test("DSP uses hosted ARM and reusable jobs use the input", () => {
         [...workflow.matchAll(/^ *runs-on: (.*)$/gmu)].map(
             ([, runner]) => runner,
         );
-    for (const workflow of ["reusable-ci", "submit-mimir"]) {
-        const labels = runners(read(workflow));
-        assert.ok(labels.length);
-        for (const label of labels) assert.equal(label, "${{ inputs.runner }}");
+    const allowedReusable = new Set([
+        "${{ inputs.light-runner || 'ubuntu-latest' }}",
+        "${{ inputs.gate-runner || inputs.runner }}",
+        "${{ inputs.unit-runner || inputs.runner }}",
+        "${{ inputs.db-runner || inputs.runner }}",
+        "${{ inputs.browser-runner || inputs.runner }}",
+        "${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && (inputs.light-runner || 'ubuntu-latest') || inputs.db-runner || inputs.runner }}",
+    ]);
+    const reusableRunners = runners(read("reusable-ci"));
+    assert.ok(reusableRunners.length);
+    for (const label of reusableRunners) {
+        assert.ok(allowedReusable.has(label), `Unexpected runs-on: ${label}`);
     }
+    for (const label of runners(read("submit-mimir"))) {
+        assert.equal(label, "${{ inputs.runner }}");
+    }
+    assert.match(
+        read("reusable-ci"),
+        /uses: \.\/\.github\/workflows\/submit-mimir\.yml\n {8}with:\n {12}runner: \$\{\{ inputs\.light-runner \|\| 'ubuntu-latest' \}\}/u,
+    );
     assert.match(read("ci"), /runner: ubuntu-24.04-arm/u);
+});
+
+await test("ci-turbo rejects write-only cache mode", () => {
+    const result = spawnSync(
+        process.execPath,
+        [fileURLToPath(new URL("./ci-turbo.mjs", import.meta.url)), "test:unit"],
+        {
+            env: { ...process.env, DSP_TURBO_CACHE: "local:,remote:w" },
+            encoding: "utf8",
+        },
+    );
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Invalid DSP_TURBO_CACHE mode/u);
 });
 
 await test("the split submission validates its trusted source before fetching credentials", () => {
@@ -1263,7 +1369,7 @@ await test("shard cache fan-in keeps healthy reports when another producer is mi
                     return root;
                 },
             ),
-            /Failed to restore 1 shard cache/u,
+            /Failed to restore 1 shard handoff/u,
         );
         assert.deepEqual(calls, [
             ["dsp-handoff-123-1-browser-blob-1-10", "ci-reports/browser-blob/"],
@@ -1285,45 +1391,41 @@ await test("shard cache fan-in keeps healthy reports when another producer is mi
     }
 });
 
-await test("cache extraction confines ordinary files and rejects links, traversal and absolute paths", () => {
-    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-cache-tar-"));
-    const archive = join(workspace.path, "cache.tar.gz");
-    const script = fileURLToPath(new URL("./ci-cache-tar.py", import.meta.url));
-    for (const kind of [
-        "file",
-        "symlink",
-        "hardlink",
-        "traversal",
-        "absolute",
-        "device",
-    ]) {
+await test("artifact extraction confines ordinary files and rejects symlinks, traversal and absolute paths", () => {
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-cache-zip-"));
+    const archive = join(workspace.path, "handoff.zip");
+    const script = fileURLToPath(new URL("./ci-cache-zip.py", import.meta.url));
+    for (const kind of ["file", "symlink", "traversal", "absolute", "device"]) {
         const destination = join(workspace.path, kind);
         mkdirSync(destination);
         execFileSync("python3", [
             "-I",
             "-c",
             `
-import io, sys, tarfile
+import stat, sys, zipfile
 archive, kind = sys.argv[1:]
-with tarfile.open(archive, "w:gz") as cache:
-    info = tarfile.TarInfo(".reports/result.txt")
-    if kind == "traversal": info.name = "../escape"
-    if kind == "absolute": info.name = "/tmp/dsp-cache-escape"
-    if kind in ("symlink", "hardlink"):
-        info.type = tarfile.SYMTYPE if kind == "symlink" else tarfile.LNKTYPE
-        info.linkname = "../../escape"
-    elif kind == "device": info.type = tarfile.CHRTYPE
-    else: info.size = 4
-    cache.addfile(info, io.BytesIO(b"safe") if info.isfile() else None)
+with zipfile.ZipFile(archive, "w") as zf:
+    name = ".reports/result.txt"
+    if kind == "traversal": name = "../escape"
+    if kind == "absolute": name = "/tmp/dsp-cache-escape"
+    info = zipfile.ZipInfo(name)
+    if kind == "symlink":
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, "../../escape")
+    elif kind == "device":
+        info.external_attr = (stat.S_IFCHR | 0o600) << 16
+        zf.writestr(info, "")
+    else:
+        info.external_attr = (stat.S_IFREG | 0o644) << 16
+        zf.writestr(info, b"safe")
 `,
             archive,
             kind,
         ]);
         const result = spawnSync(
             "python3",
-            ["-I", script, "-xf", archive, "-z", "-C", destination],
+            ["-I", script, archive, destination],
             {
-                env: { ...process.env, DSP_CACHE_DESTINATION: destination },
                 encoding: "utf8",
             },
         );
@@ -1335,7 +1437,7 @@ with tarfile.open(archive, "w:gz") as cache:
             );
         } else {
             assert.notEqual(result.status, 0);
-            assert.match(result.stderr, /Unsafe cache member/u);
+            assert.match(result.stderr, /Unsafe artifact|rejected:/u);
         }
     }
 });
