@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
     chmodSync,
     cpSync,
@@ -20,7 +20,13 @@ import { openReport, reportPush, sindriResultsPush } from "@dusk/test-artifacts"
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Effect, Schema } from "effect";
 
-import { parseLogHandoff, restoreShardHandoffs } from "./ci-cache.mjs";
+import {
+    parseVoyagerReceipt,
+    readVoyagerCredentials,
+    restoreShardHandoffs,
+    restoreVoyagerHandoff,
+    voyagerArtifactHash,
+} from "./ci-cache.mjs";
 import { submitMimirRun } from "./ci-mimir.mjs";
 
 const ciScript = new URL("ci.mjs", import.meta.url);
@@ -33,7 +39,7 @@ const passingResult = {
     exceptionCount: 0,
 };
 
-await test("CI handoffs use job logs without artifact storage or cleanup permissions", () => {
+await test("CI handoffs use voyager0 without artifact storage, log chunks or cleanup permissions", () => {
     const reusable = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -43,80 +49,175 @@ await test("CI handoffs use job logs without artifact storage or cleanup permiss
         "utf8",
     );
     assert.doesNotMatch(reusable, /actions\/(?:upload|download)-artifact/u);
+    assert.doesNotMatch(reusable, /DSP_HANDOFF_(?:BEGIN|CHUNK|END)/u);
     assert.doesNotMatch(reusable, /actions: write/u);
     assert.doesNotMatch(caller, /cleanup:/u);
-    assert.match(reusable, /DSP_HANDOFF_BEGIN/u);
+    assert.match(reusable, /DSP_HANDOFF_VOYAGER/u);
     assert.match(reusable, /actions\/cache\/save@/u);
 });
 
-await test("job-log handoff round-trips files and rejects tampering", () => {
+await test("voyager0 handoff round-trips files over HTTP with sha256 verification and retry", async () => {
     const reusable = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
     );
     const rawScript = reusable.match(
-        /^ {14}run: &emit-log-handoff \|\n((?:^ {18}.*\n|^\n)+)/mu,
+        /^ {14}run: &put-voyager-handoff \|\n((?:^ {18}.*\n|^\n)+)/mu,
     )?.[1];
     assert.ok(rawScript);
     const script = rawScript.replace(/^ {18}/gmu, "");
-    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-log-handoff-"));
-    const cwd = workspace.path;
-    mkdirSync(join(cwd, ".reports/run-1"), { recursive: true });
-    writeFileSync(join(cwd, "mimir.json"), '{"project":"dsp"}\n');
-    writeFileSync(
-        join(cwd, ".reports/run-1/report.json"),
-        '{"status":"passed"}\n',
-    );
-    const key = "dsp-handoff-42-1-mimir-99";
-    const emitted = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
-        cwd,
-        env: {
-            ...process.env,
-            DSP_HANDOFF_KEY: key,
-            DSP_HANDOFF_PATHS: "mimir.json\nci-reports/sindri.json\n.reports/\n",
-            DSP_HANDOFF_STRIP_DIR: "",
-            DSP_HANDOFF_REQUIRE_FILES: "1",
-        },
-        encoding: "utf8",
+
+    const store = new Map();
+    let getAttempts = 0;
+    let emittedLog = "";
+    const server = createServer((req, res) => {
+        const url = new URL(req.url, "http://127.0.0.1");
+        if (url.pathname === "/repos/Dusk-Studio/dsp/actions/jobs/99/logs") {
+            res.writeHead(200, { "content-type": "text/plain" });
+            res.end(emittedLog);
+            return;
+        }
+        const match = /^\/v8\/artifacts\/([0-9a-f]{64})$/u.exec(url.pathname);
+        if (!match) {
+            res.writeHead(404);
+            res.end();
+            return;
+        }
+        if (req.headers.authorization !== "Bearer fixture-token") {
+            res.writeHead(401);
+            res.end();
+            return;
+        }
+        if (url.searchParams.get("slug") !== "fixture-team") {
+            res.writeHead(400);
+            res.end();
+            return;
+        }
+        const hash = match[1];
+        if (req.method === "PUT") {
+            const chunks = [];
+            req.on("data", (c) => chunks.push(c));
+            req.on("end", () => {
+                store.set(hash, Buffer.concat(chunks));
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end('{"urls":[]}');
+            });
+            return;
+        }
+        if (req.method === "GET") {
+            getAttempts++;
+            if (getAttempts === 1) {
+                res.writeHead(503);
+                res.end("transient");
+                return;
+            }
+            const body = store.get(hash);
+            if (!body) {
+                res.writeHead(404);
+                res.end();
+                return;
+            }
+            res.writeHead(200, { "content-type": "application/octet-stream" });
+            res.end(body);
+        }
     });
-    assert.equal(emitted.status, 0, emitted.stderr);
-    const stampedLog = emitted.stdout
-        .split("\n")
-        .map((line) => `2026-12-13T17:40:00.0000000Z ${line}`)
-        .join("\n");
-    const zipBytes = parseLogHandoff(stampedLog, key);
-    const zipPath = join(cwd, "out.zip");
-    const dest = join(cwd, "extracted");
-    writeFileSync(zipPath, zipBytes);
-    execFileSync("python3", [
-        "-I",
-        fileURLToPath(new URL("./ci-cache-zip.py", import.meta.url)),
-        zipPath,
-        dest,
-    ]);
-    assert.equal(
-        readFileSync(join(dest, "mimir.json"), "utf8"),
-        '{"project":"dsp"}\n',
+    await new Promise((resolveListen) =>
+        server.listen(0, "127.0.0.1", resolveListen),
     );
-    assert.equal(
-        readFileSync(join(dest, ".reports/run-1/report.json"), "utf8"),
-        '{"status":"passed"}\n',
-    );
-    assert.throws(
-        () => parseLogHandoff(stampedLog.replace("DSP_HANDOFF_END", "NOPE"), key),
-        /Missing or duplicate log handoff framing/u,
-    );
-    assert.throws(
-        () =>
-            parseLogHandoff(
-                stampedLog.replace(
-                    /DSP_HANDOFF_BEGIN (\S+) [0-9a-f]{64}/u,
-                    `DSP_HANDOFF_BEGIN $1 ${"0".repeat(64)}`,
+    try {
+        const { port } = server.address();
+        const api = `http://127.0.0.1:${port}`;
+        using workspace = mkdtempDisposableSync(
+            join(tmpdir(), "dsp-voyager-handoff-"),
+        );
+        const cwd = workspace.path;
+        mkdirSync(join(cwd, ".git/dsp-handoff-env"), { recursive: true });
+        writeFileSync(
+            join(cwd, ".git/dsp-handoff-env/TURBO_API"),
+            `TURBO_API='${api}'`,
+        );
+        writeFileSync(
+            join(cwd, ".git/dsp-handoff-env/TURBO_TEAM"),
+            "TURBO_TEAM='fixture-team'",
+        );
+        writeFileSync(
+            join(cwd, ".git/dsp-handoff-env/TURBO_TOKEN"),
+            "TURBO_TOKEN='fixture-token'",
+        );
+        mkdirSync(join(cwd, ".reports/run-1"), { recursive: true });
+        writeFileSync(join(cwd, "mimir.json"), '{"project":"dsp"}\n');
+        writeFileSync(
+            join(cwd, ".reports/run-1/report.json"),
+            '{"status":"passed"}\n',
+        );
+        const key = "dsp-handoff-42-1-mimir-99";
+        const emitted = await new Promise((resolveRun, rejectRun) => {
+            const child = spawn("bash", ["-eo", "pipefail", "-c", script], {
+                cwd,
+                env: {
+                    ...process.env,
+                    GITHUB_WORKSPACE: cwd,
+                    GITHUB_REPOSITORY: "Dusk-Studio/dsp",
+                    RUNNER_TEMP: cwd,
+                    DSP_HANDOFF_KEY: key,
+                    DSP_HANDOFF_PATHS:
+                        "mimir.json\nci-reports/sindri.json\n.reports/\n",
+                    DSP_HANDOFF_STRIP_DIR: "",
+                    DSP_HANDOFF_REQUIRE_FILES: "1",
+                },
+                stdio: ["ignore", "pipe", "pipe"],
+            });
+            let stdout = "";
+            let stderr = "";
+            child.stdout.on("data", (d) => (stdout += d));
+            child.stderr.on("data", (d) => (stderr += d));
+            child.on("error", rejectRun);
+            child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+        });
+        assert.equal(emitted.status, 0, emitted.stderr);
+        emittedLog = emitted.stdout
+            .split("\n")
+            .map((line) => `2026-12-13T18:20:00.0000000Z ${line}`)
+            .join("\n");
+        const receipt = parseVoyagerReceipt(emittedLog, key);
+        assert.equal(
+            receipt.artifactHash,
+            voyagerArtifactHash("Dusk-Studio/dsp", key),
+        );
+        const voyager = readVoyagerCredentials(join(cwd, ".git/dsp-handoff-env"));
+        const restored = await restoreVoyagerHandoff(
+            { api, token: "gh-token", repository: "Dusk-Studio/dsp" },
+            99,
+            key,
+            voyager,
+            async () => {},
+        );
+        assert.equal(getAttempts, 2);
+        assert.equal(
+            readFileSync(join(restored, "mimir.json"), "utf8"),
+            '{"project":"dsp"}\n',
+        );
+        assert.equal(
+            readFileSync(join(restored, ".reports/run-1/report.json"), "utf8"),
+            '{"status":"passed"}\n',
+        );
+        // Tampered artifact on voyager0 must fail sha256 check.
+        store.set(receipt.artifactHash, Buffer.from("corrupted"));
+        await assert.rejects(
+            () =>
+                restoreVoyagerHandoff(
+                    { api, token: "gh-token", repository: "Dusk-Studio/dsp" },
+                    99,
+                    key,
+                    voyager,
+                    async () => {},
                 ),
-                key,
-            ),
-        /checksum mismatch/u,
-    );
+            /integrity check failed/u,
+        );
+    } finally {
+        server.closeAllConnections();
+        await new Promise((resolveClose) => server.close(resolveClose));
+    }
 });
 
 await test("fork PRs select jobs without Turbo cache OIDC", () => {
@@ -129,7 +230,7 @@ await test("fork PRs select jobs without Turbo cache OIDC", () => {
             new RegExp(`^    ${name}:\n(?:^ {8}.*\n|^\n)*`, "m"),
         )?.[0] ?? "";
     const policy =
-        /\(inputs\.turbo-remote-cache && \(github\.event_name == 'push' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u;
+        /\(github\.event_name == 'push' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u;
     assert.doesNotMatch(workflow, /^ {4}cache-mode:/mu);
     assert.match(job("gate"), /DSP_TURBO_CACHE='local:rw,remote:rw'/u);
     for (const name of [
@@ -147,17 +248,17 @@ await test("fork PRs select jobs without Turbo cache OIDC", () => {
             assert.match(uncached.match(ifLine)?.[1] ?? "", policy, name);
             assert.match(
                 uncached.match(ifLine)?.[1] ?? "",
-                /!\(inputs\.turbo-remote-cache/u,
+                /!\(github\.event_name == 'push'/u,
+                name,
+            );
+            assert.doesNotMatch(
+                uncached,
+                /id-token: write|permissions: \*cache-permissions/u,
                 name,
             );
         } else {
             assert.match(uncached, /needs\.db-cache\.result == 'skipped'/u);
         }
-        assert.doesNotMatch(
-            uncached,
-            /id-token: write|permissions: \*cache-permissions/u,
-            name,
-        );
         assert.match(
             cached,
             /id-token: write|permissions: \*cache-permissions/u,
@@ -174,7 +275,7 @@ await test("fork PRs select jobs without Turbo cache OIDC", () => {
         assert.match(
             job("gate"),
             new RegExp(
-                String.raw`&${step}\n +name: [^\n]+\n +if: .*endsWith\(github\.job, '-cache'\)`,
+                String.raw`&${step}\n +name: [^\n]+\n +if: .*inputs\.turbo-remote-cache && endsWith\(github\.job, '-cache'\)`,
                 "u",
             ),
         );
@@ -182,7 +283,7 @@ await test("fork PRs select jobs without Turbo cache OIDC", () => {
     const keys = [
         ...job("gate").matchAll(/^ +secret-name: (TURBO_[A-Z_]+)$/gmu),
     ].map(([, key]) => key);
-    assert.deepEqual(keys, [
+    assert.deepEqual(keys.slice(0, 4), [
         "TURBO_API",
         "TURBO_TEAM",
         "TURBO_TOKEN",
@@ -531,22 +632,58 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
             },
             needs,
         ),
-        true,
-        "plan-cache runs when browser-build-command and turbo-remote-cache are set",
+        false,
+        "plan-cache skipped when browser-selection is empty on push",
     );
-    for (const name of ["browser-shard", "db-shard", "unit-shard"]) {
+    assert.equal(
+        evaluate(
+            "plan-cache",
+            "if",
+            {
+                ...inputs,
+                "browser-selection": "selected",
+                "browser-build-command": "pnpm ci:browser:build",
+                "turbo-remote-cache": true,
+            },
+            needs,
+        ),
+        true,
+        "plan-cache runs when browser-selection is non-empty and browser-build-command + turbo-remote-cache are set",
+    );
+    assert.equal(
+        evaluate("browser-shard-cache", "if", inputs, needs),
+        false,
+        "browser-shard-cache skipped when browser-selection is empty on push",
+    );
+    assert.equal(
+        evaluate(
+            "browser-shard-cache",
+            "if",
+            { ...inputs, "browser-selection": "selected" },
+            needs,
+        ),
+        true,
+        "browser-shard-cache runs when browser-selection is non-empty",
+    );
+    for (const name of ["db-shard-cache", "unit-shard-cache"]) {
         assert.equal(evaluate(name, "if", inputs, needs), true, name);
     }
-    for (const [name, directory] of [
-        ["browser", "ci-reports/browser-blob"],
-        ["db", "ci-reports/db"],
-    ]) {
-        assert.equal(evaluate(name, "if", inputs, needs), true, name);
-        assert.equal(
-            evaluate(name, "DSP_CI_REPORT_DIR", inputs, needs),
-            directory,
-        );
-    }
+    assert.equal(evaluate("browser", "if", inputs, needs), true, "browser");
+    assert.equal(
+        evaluate("browser", "DSP_CI_REPORT_DIR", inputs, needs),
+        "",
+        "browser skips handoff restore when browser-selection is empty on push",
+    );
+    assert.equal(
+        evaluate("browser", "DSP_CI_AGGREGATE_ONLY", inputs, needs),
+        "true",
+        "browser skips checkout when browser-selection is empty on push",
+    );
+    assert.equal(evaluate("db", "if", inputs, needs), true, "db");
+    assert.equal(
+        evaluate("db", "DSP_CI_REPORT_DIR", inputs, needs),
+        "ci-reports/db",
+    );
     needs["tree-proof"].outputs.reused = "true";
     for (const name of [
         "gate",
@@ -730,7 +867,10 @@ if (turbo) {
     )?.[1];
     assert.ok(script);
     const resolved = script
-        .replace(/\$\{\{ endsWith\(github\.job, '-cache'\) \}\}/gu, "true")
+        .replace(
+            /\$\{\{ (?:inputs\.turbo-remote-cache && )?endsWith\(github\.job, '-cache'\) \}\}/gu,
+            "true",
+        )
         .replace(/\$\{\{ job\.services\.(postgres|redis)\.id \}\}/gu, "")
         .replace(/\$\{\{ github\.event_name.*?\}\}/gu, "local:rw,remote:rw");
     const envFile = join(cwd, "github-env");

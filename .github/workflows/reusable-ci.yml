@@ -108,6 +108,7 @@ jobs:
         permissions:
             actions: read
             contents: read
+            id-token: write
             pull-requests: read
         runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
         timeout-minutes: 5
@@ -275,6 +276,55 @@ jobs:
                   printf '%s\n' "$REPORT" > "proof/.reports/$id/report.json"
                   touch "proof/.reports/$id/cases.jsonl"
                   printf 'Tree `%s` passed in [PR CI](%s).\n' "$TREE" "$PROVING_RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+            - name: Prepare temporary voyager0 handoff credential files
+              if: ${{ steps.write-proof.outcome == 'success' }}
+              shell: bash
+              run: mkdir -p -m 700 .git/dsp-handoff-env
+            - name: Fetch voyager0 handoff endpoint
+              if: ${{ steps.write-proof.outcome == 'success' }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_API
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_API
+                  include-imports: "false"
+            - name: Fetch voyager0 handoff team
+              if: ${{ steps.write-proof.outcome == 'success' }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TEAM
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
+                  include-imports: "false"
+            - name: Fetch voyager0 handoff token
+              if: ${{ steps.write-proof.outcome == 'success' }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TOKEN
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
+                  include-imports: "false"
             - name: Cache Mimir results
               id: upload-proof
               if: ${{ steps.write-proof.outcome == 'success' }}
@@ -284,24 +334,25 @@ jobs:
                   DSP_HANDOFF_PATHS: proof/
                   DSP_HANDOFF_STRIP_DIR: proof
                   DSP_HANDOFF_REQUIRE_FILES: "1"
-              run: &emit-log-handoff |
-                  python3 - <<'PY'
-                  import base64, hashlib, io, os, stat, sys, zipfile
+              run: &put-voyager-handoff |
+                  zip_path="$RUNNER_TEMP/dsp-handoff-${DSP_HANDOFF_KEY}.zip"
+                  trap 'rm -f "$zip_path"' EXIT
+                  meta=$(python3 - "$zip_path" <<'PY'
+                  import hashlib, os, stat, sys, zipfile
 
+                  zip_path = sys.argv[1]
                   key = os.environ["DSP_HANDOFF_KEY"]
+                  repo = os.environ["GITHUB_REPOSITORY"]
                   raw_paths = [p.strip() for p in os.environ["DSP_HANDOFF_PATHS"].splitlines() if p.strip()]
                   strip_dir = os.environ.get("DSP_HANDOFF_STRIP_DIR", "").strip("/")
                   require_files = os.environ.get("DSP_HANDOFF_REQUIRE_FILES") == "1"
 
                   root = os.path.realpath(".")
-                  buf = io.BytesIO()
                   count = 0
-                  with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                  with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
                       for entry in raw_paths:
                           target = os.path.normpath(entry)
-                          if not os.path.exists(target):
-                              continue
-                          if os.path.islink(target):
+                          if not os.path.exists(target) or os.path.islink(target):
                               continue
                           if os.path.isfile(target):
                               arcname = os.path.relpath(os.path.realpath(target), root).replace(os.sep, "/")
@@ -328,21 +379,60 @@ jobs:
                   if count == 0:
                       if require_files:
                           sys.exit(f"::error::No files found for handoff {key}")
+                      print("0")
                       sys.exit(0)
-                  data = buf.getvalue()
-                  if len(data) > 16 * 1024 * 1024:
-                      sys.exit(f"::error::Handoff {key} exceeds 16 MiB compressed limit ({len(data)} bytes)")
-                  digest = hashlib.sha256(data).hexdigest()
-                  encoded = base64.b64encode(data).decode("ascii")
-                  chunk_size = 4096
-                  chunks = [encoded[i:i + chunk_size] for i in range(0, len(encoded), chunk_size)]
-                  print(f"::group::DSP handoff {key} ({count} files, {len(data)} bytes, {len(chunks)} chunks)")
-                  print(f"DSP_HANDOFF_BEGIN {key} {digest} {len(chunks)}")
-                  for index, chunk in enumerate(chunks):
-                      print(f"DSP_HANDOFF_CHUNK {key} {index} {chunk}")
-                  print(f"DSP_HANDOFF_END {key}")
-                  print("::endgroup::")
+                  h = hashlib.sha256()
+                  size = 0
+                  with open(zip_path, "rb") as f:
+                      while chunk := f.read(1024 * 1024):
+                          h.update(chunk)
+                          size += len(chunk)
+                  artifact_hash = hashlib.sha256(f"dsp-handoff-v1:{repo}:{key}".encode()).hexdigest()
+                  print(f"{count} {artifact_hash} {h.hexdigest()} {size}")
                   PY
+                  )
+                  read -r count artifact_hash sha256 size <<< "$meta"
+                  if [[ "$count" == 0 ]]; then
+                      exit 0
+                  fi
+                  directory="$GITHUB_WORKSPACE/.git/dsp-handoff-env"
+                  declare -A creds
+                  for key in TURBO_API TURBO_TEAM TURBO_TOKEN; do
+                      data=$(<"$directory/$key")
+                      prefix="$key='"
+                      if [[ "$data" != "$prefix"*"'" ]]; then
+                          echo "::error::Could not read the $key handoff setting."
+                          exit 1
+                      fi
+                      value=${data#"$prefix"}
+                      value=${value%"'"}
+                      if [[ -z "$value" || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+                          echo "::error::$key must be a nonempty single line."
+                          exit 1
+                      fi
+                      printf '::add-mask::%s\n' "${value//%/%25}"
+                      creds[$key]=$value
+                  done
+                  api="${creds[TURBO_API]%/}"
+                  team="${creds[TURBO_TEAM]}"
+                  team_param="slug"
+                  if [[ "$team" == team_* ]]; then
+                      team_param="teamId"
+                  fi
+                  encoded_team=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$team")
+                  url="$api/v8/artifacts/$artifact_hash?$team_param=$encoded_team"
+                  curl --fail-with-body --silent --show-error --retry 3 --retry-delay 2 --retry-all-errors --max-time 300 \
+                      -X PUT --upload-file "$zip_path" \
+                      --config - "$url" <<CURL_CFG
+                  header = "Authorization: Bearer ${creds[TURBO_TOKEN]}"
+                  header = "Content-Type: application/octet-stream"
+                  header = "x-artifact-duration: 1"
+                  CURL_CFG
+                  printf '\nDSP_HANDOFF_VOYAGER %s %s %s %s\n' "$DSP_HANDOFF_KEY" "$artifact_hash" "$sha256" "$size"
+            - name: Clean up temporary voyager0 handoff credential files
+              if: ${{ always() && steps.write-proof.outcome == 'success' }}
+              shell: bash
+              run: rm -rf .git/dsp-handoff-env
             - name: Expect Mimir results cache
               if: ${{ steps.upload-proof.outcome == 'success' }}
               id: confirm-upload
@@ -350,8 +440,8 @@ jobs:
 
     gate:
         needs: tree-proof
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'gate (uncached job)' || 'gate' }}
-        if: ${{ !cancelled() && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        name: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'gate (uncached job)' || 'gate' }}
+        if: ${{ !cancelled() && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && !(github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
         permissions:
             contents: read
             pull-requests: read
@@ -447,12 +537,12 @@ jobs:
               run: pnpm install --frozen-lockfile
             - &prepare-turbo-cache
               name: Prepare temporary Turbo cache credential files
-              if: ${{ endsWith(github.job, '-cache') }}
+              if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
               shell: bash
               run: mkdir -m 700 .git/dsp-cache-env
             - &fetch-turbo-cache
               name: Fetch Turbo cache endpoint
-              if: ${{ endsWith(github.job, '-cache') }}
+              if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
               with:
@@ -468,7 +558,7 @@ jobs:
                   include-imports: "false"
             - &fetch-turbo-cache-team
               name: Fetch Turbo cache team
-              if: ${{ endsWith(github.job, '-cache') }}
+              if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
               with:
@@ -484,7 +574,7 @@ jobs:
                   include-imports: "false"
             - &fetch-turbo-cache-token
               name: Fetch Turbo cache token
-              if: ${{ endsWith(github.job, '-cache') }}
+              if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
               with:
@@ -500,7 +590,7 @@ jobs:
                   include-imports: "false"
             - &fetch-turbo-cache-signature
               name: Fetch Turbo cache signature key
-              if: ${{ endsWith(github.job, '-cache') }}
+              if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
               with:
@@ -519,11 +609,11 @@ jobs:
               shell: bash
               env:
                   DSP_CI_TEST_STAGE: gate
-                  DSP_CI_CACHED_TOOL_MODE: ${{ inputs.tool-mode && endsWith(github.job, '-cache') }}
+                  DSP_CI_CACHED_TOOL_MODE: ${{ inputs.tool-mode && inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
               run: &run-ci-stage |
+                  unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
                   directory="$GITHUB_WORKSPACE/.git/dsp-cache-env"
-                  if [[ '${{ endsWith(github.job, '-cache') }}' == true ]]; then
-                      unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+                  if [[ '${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}' == true ]]; then
                       declare -A credentials
                       for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
                           data=$(<"$directory/$key")
@@ -569,7 +659,7 @@ jobs:
                   fi
                   exec pnpm "ci:$DSP_CI_TEST_STAGE"
             - run: pnpm ci:db
-              if: ${{ !cancelled() && inputs.tool-mode && !endsWith(github.job, '-cache') && steps.install-tool-dependencies.outcome == 'success' }}
+              if: ${{ !cancelled() && inputs.tool-mode && !(inputs.turbo-remote-cache && endsWith(github.job, '-cache')) && steps.install-tool-dependencies.outcome == 'success' }}
             - &prepare-mimir-results
               name: Select Mimir handoff files
               id: mimir-handoff
@@ -579,10 +669,63 @@ jobs:
                   if [[ -f mimir.json || -f ci-reports/sindri.json ]] || [[ -d .reports && -n "$(find .reports -type f -print -quit)" ]]; then
                       echo 'expected=true' >> "$GITHUB_OUTPUT"
                   fi
+            - &prepare-handoff-env
+              name: Prepare temporary voyager0 handoff credential files
+              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              shell: bash
+              run: mkdir -p -m 700 .git/dsp-handoff-env
+            - &fetch-handoff-api
+              name: Fetch voyager0 handoff endpoint
+              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_API
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_API
+                  include-imports: "false"
+            - &fetch-handoff-team
+              name: Fetch voyager0 handoff team
+              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TEAM
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
+                  include-imports: "false"
+            - &fetch-handoff-token
+              name: Fetch voyager0 handoff token
+              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TOKEN
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
+                  include-imports: "false"
             - &upload-mimir-results
               name: Cache Mimir results
               id: upload-mimir
-              if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
+              if: ${{ always() && endsWith(github.job, '-cache') && steps.mimir-handoff.outputs.expected == 'true' }}
               continue-on-error: true
               shell: bash
               env:
@@ -593,10 +736,10 @@ jobs:
                       .reports/
                   DSP_HANDOFF_STRIP_DIR: ""
                   DSP_HANDOFF_REQUIRE_FILES: ""
-              run: *emit-log-handoff
+              run: *put-voyager-handoff
             - &expect-mimir-results
               name: Expect Mimir results cache
-              if: ${{ always() && steps.mimir-handoff.outputs.expected == 'true' }}
+              if: ${{ always() && endsWith(github.job, '-cache') && steps.mimir-handoff.outputs.expected == 'true' }}
               shell: bash
               run: echo "Expected cache dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}"
             - &check-pnpm-store
@@ -608,11 +751,16 @@ jobs:
                   if [[ ! -d "$store" ]]; then
                       echo 'DSP_CI_PNPM_STORE_MISSING=true' >> "$GITHUB_ENV"
                   fi
+            - &cleanup-handoff-env
+              name: Clean up temporary voyager0 handoff credential files
+              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              shell: bash
+              run: rm -rf .git/dsp-handoff-env
 
     gate-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'gate' || 'gate (cached job)' }}
+        name: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'gate' || 'gate (cached job)' }}
         needs: tree-proof
-        if: ${{ !cancelled() && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
         permissions: &cache-permissions
             contents: read
             id-token: write
@@ -626,7 +774,7 @@ jobs:
     plan:
         name: ${{ (inputs.browser-build-command != '' && inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser plan (uncached job)' || 'browser plan' }}
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && (inputs.browser-plan-command != '' || inputs.browser-build-command != '') && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(inputs.browser-build-command != '' && inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && (inputs.browser-plan-command != '' || inputs.browser-build-command != '') && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.browser-selection != 'empty' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && !(inputs.browser-build-command != '' && inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: &read-contents
             contents: read
         runs-on: ${{ inputs.browser-runner || inputs.runner }}
@@ -816,7 +964,7 @@ jobs:
     plan-cache:
         name: ${{ (inputs.browser-build-command != '' && inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser plan' || 'browser plan (cached job)' }}
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && inputs.browser-build-command != '' && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && inputs.browser-build-command != '' && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && inputs.browser-selection != 'empty' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
         permissions: *cache-permissions
         runs-on: ${{ inputs.browser-runner || inputs.runner }}
         timeout-minutes: 30
@@ -825,9 +973,9 @@ jobs:
 
     # A matrix emitted before a failed build lets each shard report the build failure.
     browser-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'browser-shard (uncached job)' || format('browser-shard ({0})', matrix.shard) }}
+        name: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'browser-shard (uncached job)' || format('browser-shard ({0})', matrix.shard) }}
         needs: [tree-proof, plan, plan-cache]
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.browser-shards != '' && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((inputs.browser-plan-command == '' && inputs.browser-build-command == '') || needs.plan.result == 'success' || needs.plan-cache.result == 'success' || inputs.browser-build-command != '') && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.browser-shards != '' && inputs.browser-selection != 'empty' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((inputs.browser-plan-command == '' && inputs.browser-build-command == '') || needs.plan.result == 'success' || needs.plan-cache.result == 'success' || inputs.browser-build-command != '') && !(github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
         permissions: *read-contents
         strategy: &browser-strategy
             fail-fast: false
@@ -955,23 +1103,28 @@ jobs:
                       printf '%s\n' "$TESTED_COMMIT" > "$DSP_CI_REPORT_DIR/dsp-ci-$DSP_CI_TEST_KIND-tested-$SHARD_INDEX.txt"
                   fi
             - *prepare-mimir-results
+            - *prepare-handoff-env
+            - *fetch-handoff-api
+            - *fetch-handoff-team
+            - *fetch-handoff-token
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
             - name: Cache browser report
-              if: ${{ always() }}
+              if: ${{ always() && endsWith(github.job, '-cache') }}
               shell: bash
               env:
                   DSP_HANDOFF_KEY: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-browser-blob-${{ matrix.shard }}-${{ job.check_run_id }}
                   DSP_HANDOFF_PATHS: ci-reports/browser-blob/
                   DSP_HANDOFF_STRIP_DIR: ci-reports/browser-blob
                   DSP_HANDOFF_REQUIRE_FILES: ""
-              run: *emit-log-handoff
+              run: *put-voyager-handoff
+            - *cleanup-handoff-env
 
     browser-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
+        name: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && format('browser-shard ({0})', matrix.shard) || 'browser-shard (cached job)' }}
         needs: [tree-proof, plan, plan-cache]
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.browser-shards != '' && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((inputs.browser-plan-command == '' && inputs.browser-build-command == '') || needs.plan.result == 'success' || needs.plan-cache.result == 'success' || inputs.browser-build-command != '') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.browser-shards != '' && inputs.browser-selection != 'empty' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && ((inputs.browser-plan-command == '' && inputs.browser-build-command == '') || needs.plan.result == 'success' || needs.plan-cache.result == 'success' || inputs.browser-build-command != '') && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
         permissions: *cache-permissions
         strategy: *browser-strategy
         env: *browser-shard-env
@@ -987,27 +1140,24 @@ jobs:
         permissions:
             actions: read
             contents: read
+            id-token: write
             pull-requests: read
         outputs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
-            DSP_CI_AGGREGATE_ONLY: ${{ ((!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty')) && 'true' || '' }}
+            DSP_CI_AGGREGATE_ONLY: ${{ inputs.browser-selection == 'empty' && 'true' || '' }}
             DSP_CI_SHARDS: ${{ needs.tree-proof.outputs.browser-shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: browser-blob
             DSP_CI_TEST_KIND: browser
-            DSP_CI_REPORT_DIR: ${{ ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.browser-selection != 'empty') && 'ci-reports/browser-blob' || '' }}
+            DSP_CI_REPORT_DIR: ${{ inputs.browser-selection != 'empty' && 'ci-reports/browser-blob' || '' }}
             DSP_CI_SHARD_RESULT: ${{ needs.browser-shard-cache.result != 'skipped' && needs.browser-shard-cache.result || needs.browser-shard.result }}
             DSP_CI_FLATTEN_REPORTS: "1"
         runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
         timeout-minutes: 20
         steps:
             - name: Summarize the empty browser plan
-              if: ${{ (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.browser-selection == 'empty') }}
+              if: ${{ inputs.browser-selection == 'empty' }}
               run: echo 'The caller plan selected no browser tests.' >> "$GITHUB_STEP_SUMMARY"
-            - *checkout
-            - *setup-pnpm
-            - *setup-node
-            - *setup-bun
             - &checkout-handoff-source
               name: Check out trusted handoff code
               if: ${{ env.DSP_CI_REPORT_DIR != '' }}
@@ -1017,21 +1167,95 @@ jobs:
                   ref: ${{ job.workflow_sha }}
                   path: dsp-handoffs
                   persist-credentials: false
+            - &prepare-fanin-handoff-env
+              name: Prepare temporary voyager0 handoff credential files
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+              shell: bash
+              run: mkdir -p -m 700 .git/dsp-handoff-env
+            - &fetch-fanin-handoff-api
+              name: Fetch voyager0 handoff endpoint
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_API
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_API
+                  include-imports: "false"
+            - &fetch-fanin-handoff-team
+              name: Fetch voyager0 handoff team
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TEAM
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
+                  include-imports: "false"
+            - &fetch-fanin-handoff-token
+              name: Fetch voyager0 handoff token
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TOKEN
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
+                  include-imports: "false"
             - &restore-shard-handoffs
               name: Restore shard caches
-              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' }}
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
               uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
               env:
                   DSP_CONSUMER_JOB_ID: ${{ job.check_run_id }}
               with:
                   script: |
-                      const {restoreShardHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/dsp-handoffs/scripts/ci-cache.mjs`);
+                      const {readVoyagerCredentials, restoreShardHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/dsp-handoffs/scripts/ci-cache.mjs`);
+                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`);
                       await restoreShardHandoffs({
                           api: process.env.GITHUB_API_URL, token: core.getInput('github-token', {required: true}),
                           repository: process.env.GITHUB_REPOSITORY, runId: context.runId,
                           attempt: Number(process.env.GITHUB_RUN_ATTEMPT), consumerJobId: Number(process.env.DSP_CONSUMER_JOB_ID),
                       }, {kind: process.env.DSP_CI_TEST_KIND, shards: JSON.parse(process.env.DSP_CI_SHARDS),
-                          reportDirectory: process.env.DSP_CI_REPORT_DIR, prefix: process.env.DSP_CI_ARTIFACT_PREFIX});
+                          reportDirectory: process.env.DSP_CI_REPORT_DIR, prefix: process.env.DSP_CI_ARTIFACT_PREFIX}, voyager);
+            - name: Skip browser merge when all shards replayed from cache
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && env.DSP_CI_SHARD_RESULT == 'success' }}
+              shell: bash
+              run: |
+                  mapfile -t shards < <(jq -r '.[]' <<< "$DSP_CI_SHARDS")
+                  if (( ${#shards[@]} == 0 )); then
+                      exit 0
+                  fi
+                  root="$RUNNER_TEMP/dsp-shard-archives"
+                  for shard in "${shards[@]}"; do
+                      if [[ ! -f "$root/$DSP_CI_ARTIFACT_PREFIX-$shard/dsp-ci-browser-replayed.txt" ]]; then
+                          exit 0
+                      fi
+                  done
+                  printf 'DSP_CI_AGGREGATE_ONLY=true\nDSP_CI_BROWSER_ALL_REPLAYED=true\n' >> "$GITHUB_ENV"
+                  echo 'All browser shards replayed from cache; skipping checkout and merge.' >> "$GITHUB_STEP_SUMMARY"
+            - *checkout
+            - *setup-pnpm
+            - *setup-node
+            - *setup-bun
             - &extract-shard-reports
               name: Require every shard cache
               if: ${{ env.DSP_CI_REPORT_DIR != '' }}
@@ -1078,7 +1302,7 @@ jobs:
                   printf '\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
                   exit 1
             - run: pnpm ci:browser:merge
-              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' }}
+              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && env.DSP_CI_BROWSER_ALL_REPLAYED != 'true' }}
             - &require-tested-shards
               name: Confirm every shard ran tests
               id: proof-eligibility
@@ -1105,9 +1329,9 @@ jobs:
             - *check-pnpm-store
 
     unit-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
+        name: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'unit-shard (uncached job)' || format('unit-shard ({0})', matrix.shard) }}
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.unit-shards != '' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.unit-shards != '' && !(github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
         permissions: *read-contents
         strategy: &unit-strategy
             fail-fast: false
@@ -1139,6 +1363,10 @@ jobs:
                   DSP_CI_TEST_STAGE: unit
               run: *run-ci-stage
             - *prepare-mimir-results
+            - *prepare-handoff-env
+            - *fetch-handoff-api
+            - *fetch-handoff-team
+            - *fetch-handoff-token
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1156,19 +1384,20 @@ jobs:
             - *record-shard-proof
             - &upload-shard-results
               name: Cache shard results
-              if: ${{ always() }}
+              if: ${{ always() && endsWith(github.job, '-cache') }}
               shell: bash
               env:
                   DSP_HANDOFF_KEY: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.DSP_CI_ARTIFACT_PREFIX }}-${{ matrix.shard }}-${{ job.check_run_id }}
                   DSP_HANDOFF_PATHS: ${{ env.DSP_CI_REPORT_DIR }}/
                   DSP_HANDOFF_STRIP_DIR: ${{ env.DSP_CI_REPORT_DIR }}
                   DSP_HANDOFF_REQUIRE_FILES: ""
-              run: *emit-log-handoff
+              run: *put-voyager-handoff
+            - *cleanup-handoff-env
 
     unit-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
+        name: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && format('unit-shard ({0})', matrix.shard) || 'unit-shard (cached job)' }}
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.unit-shards != '' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.unit-shards != '' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
         permissions: *cache-permissions
         strategy: *unit-strategy
         env: *unit-shard-env
@@ -1183,6 +1412,7 @@ jobs:
         permissions: &read-handoffs
             actions: read
             contents: read
+            id-token: write
         outputs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
@@ -1200,6 +1430,10 @@ jobs:
               if: ${{ env.DSP_CI_REPORT_DIR != '' }}
               run: echo 'Restore every planned producer cache.'
             - *checkout-handoff-source
+            - *prepare-fanin-handoff-env
+            - *fetch-fanin-handoff-api
+            - *fetch-fanin-handoff-team
+            - *fetch-fanin-handoff-token
             - *restore-shard-handoffs
             - *extract-shard-reports
             - &summarize-shards
@@ -1250,9 +1484,9 @@ jobs:
             - *require-tested-shards
 
     db-shard:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && 'db-shard (uncached job)' || format('db-shard ({0})', matrix.shard) }}
+        name: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'db-shard (uncached job)' || format('db-shard ({0})', matrix.shard) }}
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.db-shards != '' && !(inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.db-shards != '' && !(github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && inputs.db-shards > 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *read-contents
         strategy: &db-strategy
             fail-fast: false
@@ -1286,17 +1520,22 @@ jobs:
                   DSP_CI_TEST_STAGE: db
               run: *run-ci-stage
             - *prepare-mimir-results
+            - *prepare-handoff-env
+            - *fetch-handoff-api
+            - *fetch-handoff-team
+            - *fetch-handoff-token
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
             - *record-shard-result
             - *record-shard-proof
             - *upload-shard-results
+            - *cleanup-handoff-env
 
     db-shard-cache:
-        name: ${{ (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && format('db-shard ({0})', matrix.shard) || 'db-shard (cached job)' }}
+        name: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && format('db-shard ({0})', matrix.shard) || 'db-shard (cached job)' }}
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.db-shards != '' && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards > 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && needs.tree-proof.outputs.db-shards != '' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && inputs.db-shards > 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *cache-permissions
         strategy: *db-strategy
         env: *db-shard-env
@@ -1364,6 +1603,10 @@ jobs:
             - *check-pnpm-store
             - *download-shard-results
             - *checkout-handoff-source
+            - *prepare-fanin-handoff-env
+            - *fetch-fanin-handoff-api
+            - *fetch-fanin-handoff-team
+            - *fetch-fanin-handoff-token
             - *restore-shard-handoffs
             - *extract-shard-reports
             - *summarize-shards
@@ -1372,7 +1615,7 @@ jobs:
     db-cache:
         name: db tests with Turbo cache
         needs: tree-proof
-        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (inputs.turbo-remote-cache && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && inputs.db-shards == 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
+        if: ${{ !cancelled() && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && inputs.db-shards == 1 && ((github.event_name == 'push' && inputs.main-tree-skip) || inputs.db-selection != 'empty') }}
         permissions: *cache-permissions
         outputs:
             tested-commit: ${{ steps.db-tests.outputs.dsp-tree-tested == 'true' && steps.test-checkout.outputs.commit || '' }}
@@ -1400,9 +1643,14 @@ jobs:
                   DSP_CI_TEST_STAGE: db
               run: *run-ci-stage
             - *prepare-mimir-results
+            - *prepare-handoff-env
+            - *fetch-handoff-api
+            - *fetch-handoff-team
+            - *fetch-handoff-token
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
+            - *cleanup-handoff-env
 
     mark-tree:
         name: mark passed PR tree
@@ -1516,3 +1764,4 @@ jobs:
         with:
             runner: ${{ inputs.light-runner || 'ubuntu-latest' }}
             mimir-url: ${{ inputs.mimir-url }}
+            turbo-cache-identity-id: ${{ inputs.turbo-cache-identity-id }}
