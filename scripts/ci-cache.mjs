@@ -2,21 +2,54 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
     cpSync,
+    createWriteStream,
     existsSync,
     mkdirSync,
     mkdtempSync,
     readdirSync,
     readFileSync,
     rmSync,
+    unlinkSync,
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const githubRetryDelays = [2_000, 5_000, 10_000];
 const zipExtractor = fileURLToPath(new URL("./ci-cache-zip.py", import.meta.url));
+
+export function voyagerArtifactHash(repository, key) {
+    return createHash("sha256")
+        .update(`dsp-handoff-v1:${repository}:${key}`)
+        .digest("hex");
+}
+
+export function readVoyagerCredentials(directory) {
+    const credentials = {};
+    for (const key of ["TURBO_API", "TURBO_TEAM", "TURBO_TOKEN"]) {
+        const file = join(directory, key);
+        const data = readFileSync(file, "utf8");
+        const prefix = `${key}='`;
+        if (!data.startsWith(prefix) || !data.endsWith("'")) {
+            throw new Error(`Could not read the ${key} handoff setting`);
+        }
+        const value = data.slice(prefix.length, -1);
+        if (!value || /[\r\n]/u.test(value)) {
+            throw new Error(`${key} must be a nonempty single line`);
+        }
+        credentials[key] = value;
+        unlinkSync(file);
+    }
+    rmSync(directory, { recursive: true, force: true });
+    return {
+        api: credentials.TURBO_API.replace(/\/+$/u, ""),
+        team: credentials.TURBO_TEAM,
+        token: credentials.TURBO_TOKEN,
+    };
+}
 
 export function handoffKey(runId, attempt, producer) {
     if (
@@ -103,7 +136,9 @@ export async function listHandoffProducers(
         throw new Error("Missing GitHub run attempt");
     }
     const run = `/repos/${github.repository}/actions/runs/${github.runId}`;
-    const submitName = kind === "mimir" ? "Mimir / submit Mimir results" : kind;
+    const submitName =
+        github.consumerJobName ??
+        (kind === "mimir" ? "Mimir / submit Mimir results" : kind);
     const stepName =
         kind === "mimir"
             ? "Expect Mimir results cache"
@@ -173,83 +208,118 @@ export async function listHandoffProducers(
     return selected;
 }
 
-export function parseLogHandoff(log, key) {
+export function parseVoyagerReceipt(log, key) {
     const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-    const beginPattern = new RegExp(
-        `^(?:\\d{4}-\\d{2}-\\d{2}T[^ \\r\\n]+Z )?DSP_HANDOFF_BEGIN ${escapedKey} ([0-9a-f]{64}) (\\d+)\\r?$`,
+    const pattern = new RegExp(
+        `^(?:\\d{4}-\\d{2}-\\d{2}T[^ \\r\\n]+Z )?DSP_HANDOFF_VOYAGER ${escapedKey} ([0-9a-f]{64}) ([0-9a-f]{64}) (\\d+)\\r?$`,
         "gmu",
     );
-    const endPattern = new RegExp(
-        `^(?:\\d{4}-\\d{2}-\\d{2}T[^ \\r\\n]+Z )?DSP_HANDOFF_END ${escapedKey}\\r?$`,
-        "gmu",
-    );
-    const chunkPattern = new RegExp(
-        `^(?:\\d{4}-\\d{2}-\\d{2}T[^ \\r\\n]+Z )?DSP_HANDOFF_CHUNK ${escapedKey} (\\d+) ([A-Za-z0-9+/=]+)\\r?$`,
-        "gmu",
-    );
-
-    const begins = [...log.matchAll(beginPattern)];
-    const ends = [...log.matchAll(endPattern)];
-    if (begins.length !== 1 || ends.length !== 1) {
-        throw new Error(`Missing or duplicate log handoff framing for ${key}`);
-    }
-    const expectedSha = begins[0][1];
-    const expectedChunks = Number(begins[0][2]);
-    if (!Number.isSafeInteger(expectedChunks) || expectedChunks < 1) {
-        throw new Error(`Invalid log handoff chunk count for ${key}`);
-    }
-    const chunks = new Array(expectedChunks);
-    let seen = 0;
-    for (const match of log.matchAll(chunkPattern)) {
-        const index = Number(match[1]);
-        if (
-            !Number.isSafeInteger(index) ||
-            index < 0 ||
-            index >= expectedChunks ||
-            chunks[index] !== undefined
-        ) {
-            throw new Error(
-                `Invalid or duplicate log handoff chunk ${index} for ${key}`,
-            );
-        }
-        chunks[index] = match[2];
-        seen++;
-    }
-    if (seen !== expectedChunks) {
+    const matches = [...log.matchAll(pattern)];
+    if (matches.length !== 1) {
         throw new Error(
-            `Incomplete log handoff for ${key}: got ${seen} of ${expectedChunks} chunks`,
+            `Missing or duplicate voyager0 handoff receipt for ${key}`,
         );
     }
-    const bytes = Buffer.from(chunks.join(""), "base64");
-    const actualSha = createHash("sha256").update(bytes).digest("hex");
-    if (actualSha !== expectedSha) {
-        throw new Error(`Log handoff checksum mismatch for ${key}`);
+    const [, artifactHash, sha256, rawBytes] = matches[0];
+    const bytes = Number(rawBytes);
+    if (!Number.isSafeInteger(bytes) || bytes < 1) {
+        throw new Error(`Invalid voyager0 handoff byte length for ${key}`);
     }
-    return bytes;
+    return { artifactHash, sha256, bytes };
 }
 
-export async function restoreLogHandoff(
+async function fetchVoyagerArtifact(voyager, artifactHash, waitForRetry) {
+    const teamParam = voyager.team.startsWith("team_") ? "teamId" : "slug";
+    const url = `${voyager.api}/v8/artifacts/${artifactHash}?${teamParam}=${encodeURIComponent(voyager.team)}`;
+    for (let retry = 0; ; retry++) {
+        let response;
+        try {
+            response = await fetch(url, {
+                headers: {
+                    authorization: `Bearer ${voyager.token}`,
+                },
+                signal: AbortSignal.timeout(300_000),
+            });
+            if (response.ok && response.body) return response;
+            const delay = githubRetryDelays[retry];
+            const retryable =
+                response.status === 404 ||
+                response.status === 429 ||
+                response.status >= 500;
+            if (delay === undefined || !retryable) {
+                const detail = (await response.text().catch(() => "")).slice(
+                    0,
+                    200,
+                );
+                throw new Error(
+                    `voyager0 returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
+                );
+            }
+            await response.body?.cancel();
+            await waitForRetry(delay);
+        } catch (error) {
+            const delay = githubRetryDelays[retry];
+            if (delay === undefined || response) throw error;
+            await waitForRetry(delay);
+        }
+    }
+}
+
+export async function restoreVoyagerHandoff(
     github,
     jobId,
     key,
+    voyager,
     waitForRetry = sleep,
 ) {
-    const response = await githubGet(
+    const logResponse = await githubGet(
         github,
         `/repos/${github.repository}/actions/jobs/${jobId}/logs`,
         waitForRetry,
         true,
     );
-    const log = await response.text();
-    const bytes = parseLogHandoff(log, key);
+    const log = await logResponse.text();
+    const {
+        artifactHash,
+        sha256: expectedSha,
+        bytes: expectedBytes,
+    } = parseVoyagerReceipt(log, key);
+    const expectedHash = voyagerArtifactHash(github.repository, key);
+    if (artifactHash !== expectedHash) {
+        throw new Error(`voyager0 handoff hash mismatch for ${key}`);
+    }
+    const response = await fetchVoyagerArtifact(
+        voyager,
+        artifactHash,
+        waitForRetry,
+    );
     const root = mkdtempSync(
         join(process.env.RUNNER_TEMP || tmpdir(), "dsp-handoff-"),
     );
     const archivePath = join(root, "handoff.zip");
     const destination = join(root, "data");
     mkdirSync(destination);
-    writeFileSync(archivePath, bytes);
     try {
+        const hash = createHash("sha256");
+        let actualBytes = 0;
+        const out = createWriteStream(archivePath);
+        await new Promise((resolveStream, rejectStream) => {
+            const readable = Readable.fromWeb(response.body);
+            readable.on("data", (chunk) => {
+                hash.update(chunk);
+                actualBytes += chunk.length;
+            });
+            readable.on("error", rejectStream);
+            out.on("error", rejectStream);
+            out.on("finish", resolveStream);
+            readable.pipe(out);
+        });
+        const actualSha = hash.digest("hex");
+        if (actualBytes !== expectedBytes || actualSha !== expectedSha) {
+            throw new Error(
+                `voyager0 handoff integrity check failed for ${key} (bytes ${actualBytes}/${expectedBytes})`,
+            );
+        }
         execFileSync("python3", [zipExtractor, archivePath, destination], {
             stdio: "inherit",
         });
@@ -259,40 +329,58 @@ export async function restoreLogHandoff(
     return destination;
 }
 
-export async function restoreMimirHandoffs(
-    github,
-    restore = (key, _paths, jobId) => restoreLogHandoff(github, jobId, key),
-) {
+export async function restoreMimirHandoffs(github, restoreOrVoyager, stageRoot) {
+    const restore =
+        typeof restoreOrVoyager === "function"
+            ? restoreOrVoyager
+            : (key, _paths, jobId) =>
+                  restoreVoyagerHandoff(github, jobId, key, restoreOrVoyager);
     const entries = {};
+    if (stageRoot) mkdirSync(stageRoot, { recursive: true });
     for (const { job, attempt } of await listHandoffProducers(github)) {
         const key = handoffKey(github.runId, attempt, `mimir-${job.id}`);
         try {
             const directory = await restore(key, undefined, job.id);
-            entries[key] = { directory };
+            if (stageRoot) {
+                const staged = join(stageRoot, key);
+                cpSync(directory, staged, { recursive: true });
+                entries[key] = { relativeDirectory: key };
+            } else {
+                entries[key] = { directory };
+            }
         } catch {
-            entries[key] = { error: "Log handoff is missing or unreadable" };
+            entries[key] = { error: "voyager0 handoff is missing or unreadable" };
         }
     }
-    const manifest = join(process.env.RUNNER_TEMP, "dsp-mimir-handoffs.json");
+    const manifest = stageRoot
+        ? join(stageRoot, "manifest.json")
+        : join(process.env.RUNNER_TEMP, "dsp-mimir-handoffs.json");
     writeFileSync(manifest, JSON.stringify(entries));
     return manifest;
 }
 
 export function restoredMimirEntry(key) {
-    const entries = JSON.parse(
-        readFileSync(process.env.DSP_MIMIR_HANDOFFS, "utf8"),
-    );
+    const manifestPath = process.env.DSP_MIMIR_HANDOFFS;
+    const entries = JSON.parse(readFileSync(manifestPath, "utf8"));
     const entry = entries[key];
-    if (!entry?.directory || entry.error)
-        throw new Error(entry?.error || "Missing restored handoff");
-    return entry.directory;
+    if (entry?.error) throw new Error(entry.error);
+    if (entry?.directory) return entry.directory;
+    if (entry?.relativeDirectory) {
+        return join(manifestPath, "..", entry.relativeDirectory);
+    }
+    throw new Error("Missing restored handoff");
 }
 
 export async function restoreShardHandoffs(
     github,
     { kind, shards, reportDirectory, prefix },
-    restore = (key, _paths, jobId) => restoreLogHandoff(github, jobId, key),
+    restoreOrVoyager,
 ) {
+    const restore =
+        typeof restoreOrVoyager === "function"
+            ? restoreOrVoyager
+            : (key, _paths, jobId) =>
+                  restoreVoyagerHandoff(github, jobId, key, restoreOrVoyager);
     if (
         !Array.isArray(shards) ||
         shards.length < 1 ||

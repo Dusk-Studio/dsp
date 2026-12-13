@@ -905,7 +905,7 @@ await test("tree reuse is confirmed only after the pointer handoff emits", () =>
         workflow.match(/^    tree-proof:\n(?:^ {8}.*\n|^\n)*/mu)?.[0] ?? "";
     assert.match(job, /reused:.*steps\.confirm-upload\.outputs\.reused/u);
     assert.match(job, /if:.*steps\.upload-proof\.outcome == 'success'/u);
-    assert.match(job, /DSP_HANDOFF_BEGIN/u);
+    assert.match(job, /DSP_HANDOFF_VOYAGER/u);
 });
 
 await test("finds the trusted run among several and falls back on API error", async () => {
