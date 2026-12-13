@@ -15,7 +15,7 @@ const kind = { "test:unit": "unit", "test:db": "db", "test:browser": "browser" }
 if (!kind) throw new Error(`Unknown Turbo test task: ${task}`);
 
 const mode = process.env.DSP_TURBO_CACHE ?? "";
-if (!["", "local:rw,remote:rw", "local:,remote:w"].includes(mode)) {
+if (!["", "local:rw,remote:rw"].includes(mode)) {
     throw new Error("Invalid DSP_TURBO_CACHE mode");
 }
 

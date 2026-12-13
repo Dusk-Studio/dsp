@@ -407,10 +407,16 @@ globalThis.fetch = (url) => {
                 output: "",
                 requested: false,
             });
+            const shardEnv = {
+                BROWSER_SHARDS: "1",
+                UNIT_SHARDS: "1",
+                DB_SHARDS: "1",
+                [key.toUpperCase().replace("-", "_")]: String(count),
+            };
             assert.throws(
                 () =>
                     execFileSync("bash", ["-eo", "pipefail", "-c", planner], {
-                        env: { ...env, SHARD_COUNT: String(count) },
+                        env: { ...env, ...shardEnv },
                         stdio: "pipe",
                     }),
                 /Shard count must be an integer from 1 to 256/u,
@@ -852,11 +858,18 @@ await test("failed pointer preparation leaves every suite eligible", () => {
     // Match job blocks by indentation so step conditions cannot satisfy the check.
     for (const job of [
         "gate",
+        "gate-cache",
         "plan",
+        "plan-cache",
+        "browser-shard",
+        "browser-shard-cache",
         "browser",
-        "db-plan",
+        "db-shard",
+        "db-shard-cache",
         "db",
-        "unit-plan",
+        "db-cache",
+        "unit-shard",
+        "unit-shard-cache",
         "unit",
     ]) {
         const block =
@@ -868,7 +881,13 @@ await test("failed pointer preparation leaves every suite eligible", () => {
             /^        needs:(?:\n {12}| )[^\n]*\btree-proof\b/m,
             job,
         );
-        if (job === "gate" || job === "unit-plan" || job === "unit") {
+        if (
+            job === "gate" ||
+            job === "unit-shard" ||
+            job === "unit" ||
+            job === "db-shard" ||
+            job === "db"
+        ) {
             assert.match(
                 block,
                 /^        if: .*needs\.tree-proof\.result != 'success' \|\| needs\.tree-proof\.outputs\.reused != 'true'/m,
