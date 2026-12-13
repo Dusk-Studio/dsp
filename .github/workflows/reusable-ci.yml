@@ -325,6 +325,21 @@ jobs:
                   export-type: file
                   file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
                   include-imports: "false"
+            - name: Fetch voyager0 handoff signature key
+              if: ${{ steps.write-proof.outcome == 'success' }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_REMOTE_CACHE_SIGNATURE_KEY
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_REMOTE_CACHE_SIGNATURE_KEY
+                  include-imports: "false"
             - name: Cache Mimir results
               id: upload-proof
               if: ${{ steps.write-proof.outcome == 'success' }}
@@ -397,7 +412,7 @@ jobs:
                   fi
                   directory="$GITHUB_WORKSPACE/.git/dsp-handoff-env"
                   declare -A creds
-                  for key in TURBO_API TURBO_TEAM TURBO_TOKEN; do
+                  for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
                       data=$(<"$directory/$key")
                       prefix="$key='"
                       if [[ "$data" != "$prefix"*"'" ]]; then
@@ -413,6 +428,15 @@ jobs:
                       printf '::add-mask::%s\n' "${value//%/%25}"
                       creds[$key]=$value
                   done
+                  artifact_tag=$(SIG_KEY="${creds[TURBO_REMOTE_CACHE_SIGNATURE_KEY]}" python3 - "$zip_path" <<'PY'
+                  import hashlib, hmac, os, sys
+                  mac = hmac.new(os.environ["SIG_KEY"].encode(), digestmod=hashlib.sha256)
+                  with open(sys.argv[1], "rb") as f:
+                      while chunk := f.read(1024 * 1024):
+                          mac.update(chunk)
+                  print(mac.hexdigest())
+                  PY
+                  )
                   api="${creds[TURBO_API]%/}"
                   team="${creds[TURBO_TEAM]}"
                   team_param="slug"
@@ -427,6 +451,7 @@ jobs:
                   header = "Authorization: Bearer ${creds[TURBO_TOKEN]}"
                   header = "Content-Type: application/octet-stream"
                   header = "x-artifact-duration: 1"
+                  header = "x-artifact-tag: $artifact_tag"
                   CURL_CFG
                   printf '\nDSP_HANDOFF_VOYAGER %s %s %s %s\n' "$DSP_HANDOFF_KEY" "$artifact_hash" "$sha256" "$size"
             - name: Clean up temporary voyager0 handoff credential files
@@ -721,6 +746,22 @@ jobs:
                   secret-name: TURBO_TOKEN
                   export-type: file
                   file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
+                  include-imports: "false"
+            - &fetch-handoff-signature
+              name: Fetch voyager0 handoff signature key
+              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_REMOTE_CACHE_SIGNATURE_KEY
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_REMOTE_CACHE_SIGNATURE_KEY
                   include-imports: "false"
             - &upload-mimir-results
               name: Cache Mimir results
@@ -1107,6 +1148,7 @@ jobs:
             - *fetch-handoff-api
             - *fetch-handoff-team
             - *fetch-handoff-token
+            - *fetch-handoff-signature
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1367,6 +1409,7 @@ jobs:
             - *fetch-handoff-api
             - *fetch-handoff-team
             - *fetch-handoff-token
+            - *fetch-handoff-signature
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1524,6 +1567,7 @@ jobs:
             - *fetch-handoff-api
             - *fetch-handoff-team
             - *fetch-handoff-token
+            - *fetch-handoff-signature
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1647,6 +1691,7 @@ jobs:
             - *fetch-handoff-api
             - *fetch-handoff-team
             - *fetch-handoff-token
+            - *fetch-handoff-signature
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1734,8 +1779,8 @@ jobs:
                   receipt=$(jq -c . "$RUNNER_TEMP/ci-pass.json")
                   printf 'DSP_CI_TREE_PROOF %s\n' "$receipt"
 
-    submit-mimir:
-        name: Mimir
+    mimir-stage:
+        name: stage Mimir results
         needs:
             [
                 tree-proof,
@@ -1750,10 +1795,103 @@ jobs:
                 browser-shard,
                 browser-shard-cache,
             ]
+        if: >-
+            ${{ !cancelled() && inputs.submit-mimir-results &&
+                needs.tree-proof.outputs.docs-only != 'true' &&
+                (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+                (github.repository != 'Dusk-Studio/dsp' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+        permissions:
+            actions: read
+            contents: read
+            id-token: write
+        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
+        timeout-minutes: 10
+        outputs:
+            stage-key: ${{ steps.stage.outputs.key }}
+        steps:
+            - name: Check out trusted handoff code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  repository: ${{ job.workflow_repository }}
+                  ref: ${{ job.workflow_sha }}
+                  path: dsp-handoffs
+                  persist-credentials: false
+            - name: Prepare temporary voyager0 handoff credential files
+              shell: bash
+              run: mkdir -p -m 700 .git/dsp-handoff-env
+            - name: Fetch voyager0 handoff endpoint
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_API
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_API
+                  include-imports: "false"
+            - name: Fetch voyager0 handoff team
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TEAM
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
+                  include-imports: "false"
+            - name: Fetch voyager0 handoff token
+              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+              timeout-minutes: 1
+              with:
+                  method: oidc
+                  identity-id: ${{ inputs.turbo-cache-identity-id }}
+                  oidc-audience: infisical-ci-cache
+                  project-slug: turbo-cache
+                  env-slug: prod
+                  secret-path: /
+                  secret-name: TURBO_TOKEN
+                  export-type: file
+                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
+                  include-imports: "false"
+            - name: Restore Mimir handoffs from voyager0
+              id: stage
+              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+              env:
+                  DSP_STAGE_JOB_ID: ${{ job.check_run_id }}
+              with:
+                  script: |
+                      const {readVoyagerCredentials, restoreMimirHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/dsp-handoffs/scripts/ci-cache.mjs`);
+                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`);
+                      await restoreMimirHandoffs({
+                          api: process.env.GITHUB_API_URL, token: core.getInput('github-token', {required: true}),
+                          repository: process.env.GITHUB_REPOSITORY, runId: context.runId,
+                          attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+                          consumerJobId: Number(process.env.DSP_STAGE_JOB_ID),
+                          consumerJobName: 'stage Mimir results',
+                      }, voyager, `${process.env.GITHUB_WORKSPACE}/.dsp-mimir-stage`);
+                      core.setOutput('key', `dsp-mimir-stage-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}-${process.env.DSP_STAGE_JOB_ID}`);
+            - name: Cache staged Mimir handoffs
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  key: ${{ steps.stage.outputs.key }}
+                  path: .dsp-mimir-stage/
+
+    submit-mimir:
+        name: Mimir
+        needs: [tree-proof, mimir-stage]
         # DSP's local reusable call follows the caller commit, including on PRs.
         if: >-
             ${{ !cancelled() && inputs.submit-mimir-results &&
                 needs.tree-proof.outputs.docs-only != 'true' &&
+                needs.mimir-stage.result == 'success' &&
                 (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
                 (github.repository != 'Dusk-Studio/dsp' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         permissions:
@@ -1764,4 +1902,4 @@ jobs:
         with:
             runner: ${{ inputs.light-runner || 'ubuntu-latest' }}
             mimir-url: ${{ inputs.mimir-url }}
-            turbo-cache-identity-id: ${{ inputs.turbo-cache-identity-id }}
+            stage-key: ${{ needs.mimir-stage.outputs.stage-key }}

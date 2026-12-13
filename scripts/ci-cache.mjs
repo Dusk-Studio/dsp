@@ -136,7 +136,9 @@ export async function listHandoffProducers(
         throw new Error("Missing GitHub run attempt");
     }
     const run = `/repos/${github.repository}/actions/runs/${github.runId}`;
-    const submitName = kind === "mimir" ? "Mimir / submit Mimir results" : kind;
+    const submitName =
+        github.consumerJobName ??
+        (kind === "mimir" ? "Mimir / submit Mimir results" : kind);
     const stepName =
         kind === "mimir"
             ? "Expect Mimir results cache"
@@ -239,15 +241,21 @@ async function fetchVoyagerArtifact(voyager, artifactHash, waitForRetry) {
                 signal: AbortSignal.timeout(300_000),
             });
             if (response.ok && response.body) return response;
-            await response.body?.cancel();
             const delay = githubRetryDelays[retry];
             const retryable =
                 response.status === 404 ||
                 response.status === 429 ||
                 response.status >= 500;
             if (delay === undefined || !retryable) {
-                throw new Error(`voyager0 returned HTTP ${response.status}`);
+                const detail = (await response.text().catch(() => "")).slice(
+                    0,
+                    200,
+                );
+                throw new Error(
+                    `voyager0 returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
+                );
             }
+            await response.body?.cancel();
             await waitForRetry(delay);
         } catch (error) {
             const delay = githubRetryDelays[retry];
@@ -321,35 +329,46 @@ export async function restoreVoyagerHandoff(
     return destination;
 }
 
-export async function restoreMimirHandoffs(github, restoreOrVoyager) {
+export async function restoreMimirHandoffs(github, restoreOrVoyager, stageRoot) {
     const restore =
         typeof restoreOrVoyager === "function"
             ? restoreOrVoyager
             : (key, _paths, jobId) =>
                   restoreVoyagerHandoff(github, jobId, key, restoreOrVoyager);
     const entries = {};
+    if (stageRoot) mkdirSync(stageRoot, { recursive: true });
     for (const { job, attempt } of await listHandoffProducers(github)) {
         const key = handoffKey(github.runId, attempt, `mimir-${job.id}`);
         try {
             const directory = await restore(key, undefined, job.id);
-            entries[key] = { directory };
+            if (stageRoot) {
+                const staged = join(stageRoot, key);
+                cpSync(directory, staged, { recursive: true });
+                entries[key] = { relativeDirectory: key };
+            } else {
+                entries[key] = { directory };
+            }
         } catch {
             entries[key] = { error: "voyager0 handoff is missing or unreadable" };
         }
     }
-    const manifest = join(process.env.RUNNER_TEMP, "dsp-mimir-handoffs.json");
+    const manifest = stageRoot
+        ? join(stageRoot, "manifest.json")
+        : join(process.env.RUNNER_TEMP, "dsp-mimir-handoffs.json");
     writeFileSync(manifest, JSON.stringify(entries));
     return manifest;
 }
 
 export function restoredMimirEntry(key) {
-    const entries = JSON.parse(
-        readFileSync(process.env.DSP_MIMIR_HANDOFFS, "utf8"),
-    );
+    const manifestPath = process.env.DSP_MIMIR_HANDOFFS;
+    const entries = JSON.parse(readFileSync(manifestPath, "utf8"));
     const entry = entries[key];
-    if (!entry?.directory || entry.error)
-        throw new Error(entry?.error || "Missing restored handoff");
-    return entry.directory;
+    if (entry?.error) throw new Error(entry.error);
+    if (entry?.directory) return entry.directory;
+    if (entry?.relativeDirectory) {
+        return join(manifestPath, "..", entry.relativeDirectory);
+    }
+    throw new Error("Missing restored handoff");
 }
 
 export async function restoreShardHandoffs(

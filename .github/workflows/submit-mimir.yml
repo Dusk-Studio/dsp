@@ -8,9 +8,9 @@ on:
                 required: true
             mimir-url:
                 type: string
-            turbo-cache-identity-id:
+            stage-key:
                 type: string
-                default: 829ecdbe-ad0d-488c-8ebc-dfdd09c47fc5
+                required: true
 
 permissions:
     contents: read
@@ -52,65 +52,15 @@ jobs:
                   node-version-file: package.json
                   package-manager-cache: false
             - run: pnpm install --frozen-lockfile --ignore-scripts
-            - name: Prepare temporary voyager0 handoff credential files
+            - name: Restore staged Mimir handoffs before fetching credentials
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  key: ${{ inputs.stage-key }}
+                  path: .dsp-mimir-stage/
+                  fail-on-cache-miss: true
+            - name: Point submitter at staged Mimir handoffs
               shell: bash
-              run: mkdir -m 700 .git/dsp-handoff-env
-            - name: Fetch voyager0 handoff endpoint
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_API
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_API
-                  include-imports: "false"
-            - name: Fetch voyager0 handoff team
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TEAM
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
-                  include-imports: "false"
-            - name: Fetch voyager0 handoff token
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TOKEN
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
-                  include-imports: "false"
-            - name: Restore producer handoffs before fetching credentials
-              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-              env:
-                  DSP_SUBMISSION_JOB_ID: ${{ job.check_run_id }}
-              with:
-                  script: |
-                      const {readVoyagerCredentials, restoreMimirHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/scripts/ci-cache.mjs`);
-                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`);
-                      const manifest = await restoreMimirHandoffs({
-                          api: process.env.GITHUB_API_URL, token: core.getInput('github-token', {required: true}),
-                          repository: process.env.GITHUB_REPOSITORY, runId: context.runId,
-                          attempt: Number(process.env.GITHUB_RUN_ATTEMPT), submissionJobId: Number(process.env.DSP_SUBMISSION_JOB_ID),
-                      }, voyager);
-                      core.exportVariable('DSP_MIMIR_HANDOFFS', manifest);
+              run: echo "DSP_MIMIR_HANDOFFS=$GITHUB_WORKSPACE/.dsp-mimir-stage/manifest.json" >> "$GITHUB_ENV"
             - name: Fetch Mimir ingest key
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1

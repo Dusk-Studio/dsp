@@ -95,6 +95,11 @@ await test("voyager0 handoff round-trips files over HTTP with sha256 verificatio
         }
         const hash = match[1];
         if (req.method === "PUT") {
+            if (!/^[0-9a-f]{64}$/u.test(req.headers["x-artifact-tag"] ?? "")) {
+                res.writeHead(400);
+                res.end("missing x-artifact-tag");
+                return;
+            }
             const chunks = [];
             req.on("data", (c) => chunks.push(c));
             req.on("end", () => {
@@ -143,6 +148,10 @@ await test("voyager0 handoff round-trips files over HTTP with sha256 verificatio
         writeFileSync(
             join(cwd, ".git/dsp-handoff-env/TURBO_TOKEN"),
             "TURBO_TOKEN='fixture-token'",
+        );
+        writeFileSync(
+            join(cwd, ".git/dsp-handoff-env/TURBO_REMOTE_CACHE_SIGNATURE_KEY"),
+            "TURBO_REMOTE_CACHE_SIGNATURE_KEY='fixture-signing-key-with-32-bytes'",
         );
         mkdirSync(join(cwd, ".reports/run-1"), { recursive: true });
         writeFileSync(join(cwd, "mimir.json"), '{"project":"dsp"}\n');
