@@ -160,7 +160,17 @@ export async function listHandoffProducers(
             "jobs",
             waitForRetry,
         );
-        if (attempt === github.attempt) {
+        if (attempt === github.attempt && github.detached && kind === "mimir") {
+            // The follow-up has no consumer job in the source run.
+            const stages = jobs.filter(
+                (job) =>
+                    job.run_id === github.runId &&
+                    job.name.endsWith(" / stage Mimir results"),
+            );
+            if (stages.length !== 1 || stages[0].conclusion !== "skipped")
+                throw new Error("Expected one deferred Mimir stage");
+            jobPrefix = stages[0].name.slice(0, -"stage Mimir results".length);
+        } else if (attempt === github.attempt) {
             const submitJob = jobs.find(
                 (job) =>
                     job.id === (github.consumerJobId ?? github.submissionJobId) &&

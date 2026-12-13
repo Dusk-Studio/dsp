@@ -1,0 +1,27 @@
+name: Mimir
+
+on:
+    workflow_run:
+        workflows: [CI]
+        types: [completed]
+
+permissions:
+    contents: read
+
+jobs:
+    report:
+        if: >-
+            ${{ github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+                github.event.workflow_run.head_repository.full_name == github.repository &&
+                github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' }}
+        permissions:
+            actions: read
+            contents: read
+            id-token: write
+            pull-requests: read
+        uses: ./.github/workflows/reusable-ci.yml
+        with:
+            runner: ubuntu-latest
+            postgres: false
+            mimir-run-id: ${{ github.event.workflow_run.id }}
+            mimir-url: ${{ vars.MIMIR_URL }}

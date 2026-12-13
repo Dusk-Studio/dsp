@@ -206,16 +206,24 @@ export async function submitMimirRun({
 
 if (import.meta.main) {
     try {
+        const source = Number(process.env.DSP_SOURCE_RUN);
         await submitMimirRun({
             github: {
                 api: process.env.GITHUB_API_URL,
                 token: process.env.GH_TOKEN,
                 repository: process.env.GITHUB_REPOSITORY,
-                runId: Number(process.env.GITHUB_RUN_ID),
-                attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+                detached: Boolean(source),
+                runId: source || Number(process.env.GITHUB_RUN_ID),
+                attempt: Number(
+                    source
+                        ? process.env.DSP_SOURCE_ATTEMPT
+                        : process.env.GITHUB_RUN_ATTEMPT,
+                ),
                 submissionJobId: Number(process.env.DSP_SUBMISSION_JOB_ID),
                 branch:
-                    process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME,
+                    process.env.DSP_SOURCE_BRANCH ||
+                    process.env.GITHUB_HEAD_REF ||
+                    process.env.GITHUB_REF_NAME,
             },
             destination: {
                 apiKey: process.env.MIMIR_API_KEY,
