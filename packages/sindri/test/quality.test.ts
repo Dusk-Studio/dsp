@@ -56,7 +56,11 @@ function fixture(config: Record<string, unknown>, files: Record<string, string>)
         "-m",
         "fixture",
     );
-    const env = { ...process.env };
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        TURBO_SCM_BASE: "",
+        GITHUB_ACTIONS: "",
+    };
     return {
         git,
         write,
@@ -93,7 +97,8 @@ registerHooks({
         run(...flags: string[]) {
             const log = join(root, ".git", "quality.log");
             const fd = openSync(log, "w");
-            const args = ["quality", ...flags];
+            const args =
+                flags[0] === "owner-cycles" ? flags : ["quality", ...flags];
             try {
                 const result = spawnSync("bun", [cli, ...args], {
                     cwd: root,
@@ -245,6 +250,119 @@ test("reports resolved graph violations at the importing line", () => {
     expect(run.output).toContain("core/public.ts:3 [sindri/restricted-module]");
 });
 
+test("checks unclaimed directories through explicit owners and skips test edges", () => {
+    const repo = fixture(
+        {
+            source: {
+                roots: ["logic"],
+                owners: ["logic/modules/*"],
+                generated: ["logic/generated/**"],
+            },
+        },
+        {
+            "logic/modules/a/nested/run.ts":
+                'import "../../../runtime/start.ts";\n',
+            "logic/runtime/start.ts": 'import "../core/db.ts";\n',
+            "logic/core/db.ts":
+                'import "../modules/a/index.ts";\nimport "../generated/code.ts";\nimport "../../other/start.ts";\nimport "../test/unit.ts";\n',
+            "logic/modules/a/index.ts": "export {};\n",
+            "logic/generated/code.ts": 'import "../core/db.ts";\n',
+            "other/start.ts": 'import "../logic/core/db.ts";\n',
+            "logic/test/unit.ts": 'import "../core/db.ts";\n',
+        },
+    );
+    const run = repo.run("owner-cycles");
+    expect(run.code, run.output).toBe(0);
+    expect(run.output.trim().split("\n")).toEqual([
+        '["logic/core/db.ts","logic/modules/a/index.ts"]',
+        '["logic/modules/a/nested/run.ts","logic/runtime/start.ts"]',
+        '["logic/runtime/start.ts","logic/core/db.ts"]',
+    ]);
+});
+
+test("reports a cycle in untouched importers after only an alias changes", () => {
+    const repo = fixture(
+        { source: { roots: ["logic"] } },
+        {
+            "logic/a/index.ts": 'import "alias";\n',
+            "logic/b/index.ts": 'import "../a/index.ts";\n',
+            "tsconfig.json":
+                '{"compilerOptions":{"paths":{"alias":["./logic/a/index.ts"]}}}\n',
+        },
+    );
+    repo.write(
+        "tsconfig.json",
+        '{"compilerOptions":{"paths":{"alias":["./logic/b/index.ts"]}}}\n',
+    );
+    const changed = repo.run("--changed");
+    expect(changed.output).toContain("logic/a/index.ts:1 [sindri/owner-cycle]");
+    expect(changed.output).toContain("logic/b/index.ts:1 [sindri/owner-cycle]");
+});
+
+test("ratchets exact cyclic imports without owners, including changes inside an SCC", () => {
+    const repo = fixture(
+        { source: { roots: ["logic"] } },
+        {
+            "logic/core/db.ts": 'import "../runtime/start.ts";\n',
+            "logic/runtime/start.ts": 'import "../tasks/a/run.ts";\n',
+            "logic/tasks/a/run.ts": 'import "../../core/db.ts";\n',
+            "logic/tasks/a/other.ts": "export {};\n",
+        },
+    );
+    const snapshot = repo.run("owner-cycles");
+    expect(snapshot.code, snapshot.output).toBe(0);
+    const file = ".sindri-owner-cycles";
+    repo.write(file, snapshot.output);
+    repo.git("add", file);
+    const adopted = repo.run("--staged");
+    expect(adopted.code, adopted.output).toBe(0);
+    repo.git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "adopt",
+    );
+    repo.write(
+        "logic/runtime/start.ts",
+        'import "../tasks/a/run.ts";\nimport "../../logic/core/db.ts";\n',
+    );
+    const added = repo.run("--changed");
+    expect(added.output).toContain(
+        "logic/runtime/start.ts:2 [sindri/owner-cycle]",
+    );
+    expect(added.output).not.toContain(
+        "logic/runtime/start.ts:1 [sindri/owner-cycle]",
+    );
+    repo.write("logic/runtime/start.ts", 'import "../tasks/a/other.ts";\n');
+    const swapped = repo.run("--changed");
+    expect(swapped.output).toContain(
+        "logic/runtime/start.ts:1 [sindri/owner-cycle]",
+    );
+    expect(swapped.output).toContain("Stale");
+    repo.write(file, repo.run("owner-cycles").output);
+    repo.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    repo.git("add", file, "logic/runtime/start.ts");
+    repo.git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "grow",
+    );
+    const grown = repo.run("--changed", "--base", "HEAD");
+    expect(grown.output).toContain("cannot grow");
+    repo.write("logic/runtime/start.ts", "export {};\n");
+    const stale = repo.run("--changed");
+    expect(stale.output.match(/Stale/g)).toHaveLength(3);
+    repo.write(file, "");
+    expect(repo.run("--changed").code).toBe(0);
+}, 20000);
+
 test("suppresses up to the exception count and reports a stale count", () => {
     const repo = fixture(
         {
@@ -369,34 +487,12 @@ test("changed and staged filter graph, Knip, formatter and linter findings", () 
         }
         expect(run.output).not.toContain("unchanged.ts:");
         expect(run.output).toContain("c/module.ts:1 [sindri/owner-cycle]");
-        expect(run.output).not.toContain("a/module.ts:");
+        expect(run.output).toContain("a/module.ts:2 [sindri/owner-cycle]");
         if (flag === "--staged") expect(run.output).not.toContain("unstaged.ts:");
         expect(run.output).toContain("[custom/exit] Exited with code 7");
         expect(run.output).toContain("Type mismatch");
         expect(run.output).toContain("Ran: oxfmt, oxlint, knip, sindri, custom");
     }
-    // Exceptions for the existing cycle's imports hold although their files
-    // are not selected, and do not cover the staged import that joins it.
-    repo.write(
-        "sindri.config.ts",
-        `export default ${JSON.stringify({
-            project: { name: "fixture" },
-            ...config,
-            quality: {
-                ...config.quality,
-                exceptions: [
-                    {
-                        rule: "sindri/owner-cycle",
-                        files: { "a/module.ts": 2, "b/module.ts": 1 },
-                        reason: "Known cycle",
-                    },
-                ],
-            },
-        })};\n`,
-    );
-    const excepted = repo.run("--changed");
-    expect(excepted.output).toContain("c/module.ts:1 [sindri/owner-cycle]");
-    expect(excepted.output).not.toMatch(/[ab]\/module\.ts:\d+ \[sindri\//);
     repo.write("old/.oxlintrc.json", "{\n");
     const failure = repo.run("--staged");
     expect(failure.code, failure.output).toBe(2);

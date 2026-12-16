@@ -2,6 +2,7 @@ import { defineSindriConfig } from "@dusk/sindri";
 
 export default defineSindriConfig({
     project: { name: "dusk-shared-packages" },
+    source: { roots: ["packages"] },
     quality: {
         commands: [
             {

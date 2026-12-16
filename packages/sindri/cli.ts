@@ -6,12 +6,17 @@ import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { Cause, Effect, Exit, FileSystem } from "effect";
 
+import { workingFiles } from "./file-selection.ts";
 import { enterHeavySlot } from "./heavy.ts";
 import { ConfigError, loadSindriConfig } from "./index.ts";
+import { cycleSnapshot, sourceGraph } from "./owner-cycles.ts";
 import { runQuality } from "./quality.ts";
 
 const help = `Usage: sindri quality [--changed [--base <ref>] | --staged] [--json] [--json-file <path>]
 
+       sindri owner-cycles
+
+Print cyclic imports with owner-cycles.
 Check the Git workspace with Oxfmt, Oxlint, Knip and configured checks.
 --changed  Select changed and untracked paths. The base defaults to HEAD.
 --staged   Select paths staged in Git.
@@ -85,6 +90,18 @@ function printReport(report: Effect.Success<ReturnType<typeof runQuality>>) {
 
 const main = Effect.fnUntraced(function* (args: string[]) {
     return yield* Effect.gen(function* () {
+        if (args.length === 1 && args[0] === "owner-cycles") {
+            const { root, config } = yield* loadSindriConfig();
+            const source = config.source;
+            if (!source?.roots?.length && !source?.owners?.length)
+                return yield* Effect.fail(
+                    new UsageError("Set source.roots or source.owners first"),
+                );
+            const working = yield* workingFiles(root);
+            const findings = yield* sourceGraph(root, source, working.files);
+            for (const entry of cycleSnapshot(findings)) console.log(entry);
+            return 0;
+        }
         const flags = yield* Effect.try({
             try: () => options(args),
             catch: (cause) =>
@@ -147,7 +164,7 @@ const main = Effect.fnUntraced(function* (args: string[]) {
 });
 
 if (
-    process.argv[2] === "quality" &&
+    (process.argv[2] === "quality" || process.argv[2] === "owner-cycles") &&
     !process.argv.includes("--help") &&
     !process.argv.includes("-h")
 ) {

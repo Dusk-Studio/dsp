@@ -15,6 +15,7 @@ const sourceLayer = Schema.Struct({
 });
 
 export const sourceConfigSchema = Schema.Struct({
+    roots: Schema.optionalKey(strings),
     owners: Schema.optionalKey(strings),
     layers: Schema.optionalKey(
         Schema.Array(sourceLayer).check(
