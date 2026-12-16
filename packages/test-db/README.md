@@ -15,6 +15,8 @@ Add it as a `workspace:*` development dependency.
 
 ## Environment
 
+For concurrent local jobs, wrap each command with [dsp-dev test](../dev-stack/README.md#local-test-commands). A lane separates Postgres copies. Redis claims can flush any index from the configured one upward, so give each job a separate server.
+
 - `NODE_ENV=test`.
 - `TEST_DATABASE_URL`: the migrated template. It must be a loopback `postgres://` or `postgresql://` URL with no query or fragment, naming a database whose name has a `test` segment, such as `app_test`. Its role owns the template, can create and drop databases, and can signal sessions on the template during worker provisioning. Grant `pg_signal_backend` if template clients use other non-superuser roles. Postgres may hide session state for other roles unless the admin role has `pg_read_all_stats`.
 - `REDIS_URL`: optional. A plaintext `redis://` loopback URL with a database index above zero. Point it at a Redis instance used only for tests, because setup flushes every database it claims.

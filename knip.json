@@ -1,5 +1,5 @@
 {
-    "ignoreBinaries": ["flock", "pg_ctl"],
+    "ignoreBinaries": ["flock", "pg_ctl", "setpriv", "valkey-server"],
     "workspaces": {
         ".": {
             "entry": [
