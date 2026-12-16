@@ -59,7 +59,7 @@ function workspaceInput(file: string) {
 function sharedInput(file: string) {
     return (
         !existsSync(file) ||
-        /\/(?:test-support|fixtures)\//.test(file) ||
+        /\/(?:test-support|testkit|__fixtures__|fixtures)\//.test(file) ||
         (/\/(?:tests?|__tests__)\//.test(file) &&
             !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file)) ||
         /(?:^|[./-])(?:runtime|composition|harness|testing|setup|config|tsconfig|vitest|vite|turbo|pnpm-lock)(?:[./-]|$)/.test(

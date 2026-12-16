@@ -175,6 +175,8 @@ test.each([
     "src/runtime.server.ts",
     "vitest.unit.config.ts",
     "testing/fixture.ts",
+    "testkit/auth.ts",
+    "src/__fixtures__/data.ts",
 ])("runs full affected packages for %s", (file) => {
     const { write, plan } = fixture();
     write("packages/lib/" + file);
