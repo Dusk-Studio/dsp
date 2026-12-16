@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 
 import { Clock, Effect, type FileSystem } from "effect";
-import picomatch from "picomatch";
 
 import { commandFailure } from "./command-diagnostics.ts";
 import { runCommand } from "./command.ts";
@@ -10,9 +9,9 @@ import type { Diagnostic, KeyedDiagnostic } from "./config.ts";
 import type { SindriContext } from "./contracts.ts";
 import { applyExceptions } from "./exceptions.ts";
 import { selectFiles, workingFiles } from "./file-selection.ts";
-import { checkGraph } from "./graph-checks.ts";
 import { SourceConfigError } from "./layers.ts";
 import { deadCode, formatFiles, lintFiles } from "./native-tools.ts";
+import { checkSource } from "./owner-cycles.ts";
 
 const locationOrder = (a: Diagnostic, b: Diagnostic) =>
     a.file.localeCompare(b.file) ||
@@ -49,8 +48,8 @@ export const runQuality = Effect.fnUntraced(function* (
         (source.exports ||
             source.layers?.length ||
             source.owners?.length ||
+            source.roots?.length ||
             source.restricted?.length);
-    const generated = picomatch(source?.generated ?? [], { dot: true });
 
     const analyzers: {
         name: string;
@@ -67,11 +66,7 @@ export const runQuality = Effect.fnUntraced(function* (
             ? [
                   {
                       name: "sindri",
-                      task: checkGraph(
-                          root,
-                          source,
-                          working.files.filter((file) => !generated(file)),
-                      ),
+                      task: checkSource(root, source, working, options.base),
                   },
               ]
             : []),
@@ -185,7 +180,12 @@ export const runQuality = Effect.fnUntraced(function* (
     }
     return {
         diagnostics: [
-            ...findings.filter((item) => !partial || selectedSet.has(item.file)),
+            ...findings.filter(
+                (item) =>
+                    !partial ||
+                    selectedSet.has(item.file) ||
+                    (item.tool === "sindri" && item.rule === "owner-cycle"),
+            ),
             ...commandDiagnostics,
         ].sort(locationOrder),
         commandViolations,

@@ -113,6 +113,7 @@ export default defineSindriConfig({
             { name: "domains", files: ["packages/logic/domains/**"] },
             { name: "core", files: ["packages/logic/core/**"] },
         ],
+        roots: ["packages/logic"],
         owners: ["packages/logic/domains/*", "packages/logic/modules/*"],
         restricted: [{ module: "$env/**", allow: ["packages/settings/**"] }],
         generated: ["packages/dusk-shared/**", "**/.svelte-kit/**"],
@@ -154,16 +155,33 @@ export default defineSindriConfig({
 
 ### `source`: import-graph checks
 
-The graph checks run only when `source` sets `layers`, `owners`, `restricted` or `exports: true`. Paths are repository-relative globs. Sindri parses imports with `oxc-parser` and resolves them with `oxc-resolver`, so tsconfig path aliases and package `exports` resolve the way the build does.
+The graph checks run only when `source` sets `layers`, `roots`, `owners`, `restricted` or `exports: true`. Paths are repository-relative globs. Sindri parses imports with `oxc-parser` and resolves them with `oxc-resolver`, so tsconfig path aliases and package `exports` resolve the way the build does.
 
 | Setting      | Finding                    | Rule                                                                                                                                                                                                            |
 | ------------ | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `layers`     | `sindri/layer-direction`   | A file may import its own layer or a lower one. `mayImport` lists higher layers a layer may also import. A test file may import any layer inside its own package. A file matching two layers is a config error. |
-| `owners`     | `sindri/owner-cycle`       | Each directory matching a glob is an owner. Sindri flags every import that joins a cycle between owners, at its own line. A file inside two owners is a config error.                                           |
+| `roots`      | `sindri/owner-cycle`       | Every directory at or below a matching root owns its direct files unless an explicit owner claims them.                                                                                                         |
+| `owners`     | `sindri/owner-cycle`       | Each matching directory owns its whole subtree, even outside `roots`. Two explicit owners for one file are a config error.                                                                                      |
 | `restricted` | `sindri/restricted-module` | Only files matching `allow` may import a module matching `module`.                                                                                                                                              |
 | `exports`    | `sindri/exports`           | An import into another workspace package must go through that package's `exports` map.                                                                                                                          |
 
 `generated` lists files the graph checks skip. Sindri reads no imports from them, and the layer, owner and exports checks ignore imports into them.
+
+### Adopt owner-cycle checks
+
+Set `source.roots: ["packages/logic"]` to check every directory in that package, including `runtime`, `core` and new directories. No `owners` list is required. Keep `owners` for directories such as `modules/*` that form one unit with their descendants. Sindri skips imports from test files and reports each import between owners in the same strongly connected component at its own line.
+
+From the Git root, capture the current cycles once and commit the file with the config. Keep the file even when empty.
+
+```sh
+pnpm exec sindri owner-cycles > .sindri-owner-cycles
+git add .sindri-owner-cycles sindri.config.ts
+pnpm exec sindri quality
+```
+
+Each line is one JSON pair of repository-relative paths, importer first and resolved target second. Repeated imports need repeated lines. Moving a line within a file is free. Adding a cyclic import fails even inside an existing component. Switching targets also fails. Counted exceptions cannot cover `sindri/owner-cycle`.
+
+Delete stale lines in the same change that breaks a cycle. Sindri rejects additions against `HEAD` and the merge base with `origin/main` (first parent if unavailable). GitHub Actions uses the first parent in place of the merge base. A shallow checkout without that parent must fetch the comparison commit and set `TURBO_SCM_BASE` to it. Sindri also checks `--base` or `TURBO_SCM_BASE` when set. The reusable workflow checks out the PR merge commit and its parents. Other CI callers must supply the comparison commit in `TURBO_SCM_BASE` and fetch it. Partial runs report all owner cycles and baseline violations because a resolver change can create a cycle in untouched files.
 
 ### `quality.commands`
 
@@ -286,7 +304,7 @@ pnpm exec sindri quality --json-file .reports/sindri.json
 | `--changed`    | Files changed against `--base` (default `HEAD`), plus untracked files |
 | `--staged`     | Files staged in the Git index                                         |
 
-Every mode runs every tool on the whole workspace. Selection filters findings from Oxfmt, Oxlint, Knip and the import graph after exceptions apply. Command diagnostics still report across the whole workspace, and a broken tool config fails a partial run. Sindri ignores `node_modules` and `.codex` directories.
+Every mode runs every tool on the whole workspace. Selection filters findings from Oxfmt, Oxlint, Knip and the import graph after exceptions apply, except for owner cycles. Command diagnostics still report across the whole workspace, and a broken tool config fails a partial run. Sindri ignores `node_modules` and `.codex` directories.
 
 Each tool and configured command has 20 minutes to finish. A run past that limit counts as a tool failure.
 

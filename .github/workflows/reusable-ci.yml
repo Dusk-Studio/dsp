@@ -71,7 +71,7 @@ on:
             turbo-remote-cache:
                 description: Use the signed Turbo remote cache for caller test tasks
                 type: boolean
-                default: false
+                default: true
             turbo-cache-identity-id:
                 description: Infisical ci-cache machine identity UUID
                 type: string

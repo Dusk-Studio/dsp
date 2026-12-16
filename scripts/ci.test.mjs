@@ -229,7 +229,7 @@ await test("voyager0 handoff round-trips files over HTTP with sha256 verificatio
     }
 });
 
-await test("fork PRs select jobs without Turbo cache OIDC", () => {
+await test("Turbo cache defaults on and fork PRs run without cache OIDC", () => {
     const workflow = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -240,6 +240,10 @@ await test("fork PRs select jobs without Turbo cache OIDC", () => {
         )?.[0] ?? "";
     const policy =
         /\(github\.event_name == 'push' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository/u;
+    assert.match(
+        workflow,
+        /^ {12}turbo-remote-cache:\n(?:^ {16}.*\n)*?^ {16}default: true$/mu,
+    );
     assert.doesNotMatch(workflow, /^ {4}cache-mode:/mu);
     assert.match(job("gate"), /DSP_TURBO_CACHE='local:rw,remote:rw'/u);
     for (const name of [
@@ -559,7 +563,7 @@ await test("tree-proof fallback env belongs only to test jobs", () => {
     assert.equal(testJobs.size, 0, "every test job was checked");
 });
 
-await test("a rejected push proof ignores empty DB and browser selections", () => {
+await test("PR cache routing, skipped shards and rejected push proofs", () => {
     const source = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -568,7 +572,13 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
         source.match(
             new RegExp(`^ {4}${name}:\\n(?:^ {8}.*\\n|^\\n)*`, "m"),
         )?.[0] ?? "";
-    const evaluate = (name, field, inputs, needs) => {
+    const evaluate = (
+        name,
+        field,
+        inputs,
+        needs,
+        github = { event_name: "push", event: { pull_request: {} } },
+    ) => {
         const expression = job(name).match(
             new RegExp(`^ {8,12}${field}: \\$\\{\\{ (.*) \\}\\}$`, "m"),
         )?.[1];
@@ -584,7 +594,7 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
             {
                 inputs,
                 needs,
-                github: { event_name: "push", event: { pull_request: {} } },
+                github,
                 cancelled: () => false,
                 always: () => true,
                 contains: (list, value) => list.includes(value),
@@ -620,6 +630,42 @@ await test("a rejected push proof ignores empty DB and browser selections", () =
         plan: { result: "skipped" },
         "plan-cache": { result: "skipped" },
     };
+    const pr = {
+        event_name: "pull_request",
+        repository: "org/product",
+        event: {
+            pull_request: {
+                draft: false,
+                head: { repo: { full_name: "org/product" } },
+            },
+        },
+    };
+    for (const enabled of [true, false]) {
+        const build = {
+            ...inputs,
+            "browser-selection": "selected",
+            "browser-build-command": "pnpm ci:browser:build",
+            "turbo-remote-cache": enabled,
+        };
+        assert.equal(evaluate("plan-cache", "if", build, needs, pr), enabled);
+        assert.equal(evaluate("plan", "if", build, needs, pr), !enabled);
+    }
+    for (const name of ["browser", "db", "unit"]) {
+        for (const result of ["success", "failure"]) {
+            const shards = {
+                [name + "-shard"]: { result: "skipped" },
+                [name + "-shard-cache"]: { result },
+            };
+            assert.equal(
+                evaluate(name, "DSP_CI_SHARD_RESULT", inputs, shards, pr),
+                result,
+            );
+        }
+    }
+    for (const name of ["browser", "db"]) {
+        assert.equal(evaluate(name, "if", inputs, needs, pr), true);
+        assert.equal(evaluate(name, "DSP_CI_REPORT_DIR", inputs, needs, pr), "");
+    }
     assert.equal(
         evaluate("plan", "if", inputs, needs),
         false,
