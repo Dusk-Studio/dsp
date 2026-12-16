@@ -238,6 +238,34 @@ test("skips docs, includes untracked tests and widens for dependency changes", (
     expect(plan()).toEqual({ full: true });
 });
 
+test("an unstaged DSP revision forces full checks even when Git ignores submodules", () => {
+    const { git, plan, write } = fixture();
+    const pin = "packages/dusk-shared";
+    const author = [
+        "-c",
+        "user.name=Tester",
+        "-c",
+        "user.email=test@example.com",
+    ];
+    git(
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        fixture().cwd,
+        pin,
+    );
+    git(...author, "commit", "-qm", "pin DSP");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("config", "diff.ignoreSubmodules", "all");
+    write("docs/guide.md");
+    expect(plan()).toMatchObject({ full: false, files: [] });
+
+    git("-C", pin, ...author, "commit", "--allow-empty", "-qm", "change DSP");
+    expect(plan()).toEqual({ full: true });
+});
+
 test("Tessera instructions and verification docs skip quality and tests", () => {
     const { write, run } = fixture();
     write("AGENTS.md");
