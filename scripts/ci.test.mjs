@@ -620,6 +620,7 @@ await test("PR cache routing, skipped shards and rejected push proofs", () => {
             result: "success",
             outputs: {
                 reused: "",
+                "runners-valid": "true",
                 "docs-only": "false",
                 "browser-shards": "[1,2,3,4,5,6]",
                 "unit-shards": "[1,2]",
@@ -740,7 +741,6 @@ await test("PR cache routing, skipped shards and rejected push proofs", () => {
         "ci-reports/db",
     );
     for (const name of [
-        "tree-proof",
         "gate",
         "gate-cache",
         "plan",
@@ -988,6 +988,77 @@ if (turbo) {
     assert.equal(readFileSync(envFile, "utf8"), "");
 });
 
+await test("prepare rejects invalid labels before dispatch, including Mimir-only calls", () => {
+    const workflow = browserBuildWorkflow();
+    const prepare = workflow.job("tree-proof");
+    assert.doesNotMatch(prepare, /^ {8}if:/mu);
+    assert.match(prepare, /^ {8}runs-on: blacksmith-4vcpu-ubuntu-2404-arm$/mu);
+    assert.match(
+        prepare,
+        /runners-valid: \$\{\{ steps\.runners\.outputs\.valid \}\}/u,
+    );
+    const script = workflow.script("tree-proof", "Validate Blacksmith runners");
+    const labels = [
+        ...prepare.matchAll(
+            /^ +([A-Z_]+): \$\{\{ inputs\.([\w-]*runner) \}\}$/gmu,
+        ),
+    ];
+    assert.equal(labels.length, 6);
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-runner-"));
+    const output = join(workspace.path, "outputs");
+    const run = (overrides = {}) => {
+        writeFileSync(output, "");
+        return spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+            env: {
+                GITHUB_OUTPUT: output,
+                CI_RUNNER: "blacksmith-8vcpu-ubuntu-2404-arm",
+                CI_LIGHT_RUNNER: "blacksmith-4vcpu-ubuntu-2404-arm",
+                ...overrides,
+            },
+            encoding: "utf8",
+        });
+    };
+    assert.equal(run().status, 0);
+    assert.equal(readFileSync(output, "utf8"), "valid=true\n");
+    for (const [, variable, input] of labels) {
+        assert.equal(
+            run({ [variable]: "blacksmith-2vcpu-ubuntu-2404" }).status,
+            0,
+        );
+        const invalid = [
+            "ubuntu-latest",
+            "self-hosted",
+            "blacksmith-",
+            "blacksmith-x\nother",
+        ];
+        if (input === "runner" || input === "light-runner") invalid.push("");
+        for (const value of invalid) {
+            const result = run({ [variable]: value });
+            assert.equal(result.status, 1, input);
+            assert.ok(
+                result.stdout.includes("::error::Input " + input + " must"),
+            );
+            assert.equal(readFileSync(output, "utf8"), "");
+        }
+    }
+    const source = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    for (const [, name] of source
+        .split("\njobs:\n")[1]
+        .matchAll(/^ {4}([\w-]+):$/gmu)) {
+        if (name === "tree-proof") continue;
+        const job = workflow.job(name);
+        assert.match(job, /^ {8}needs:([ \n]|\[)+tree-proof\b/mu, name);
+        assert.match(
+            job,
+            /^ {8}if: (?:>-\n +)?\$\{\{ (?:always\(\)|!cancelled\(\)) && needs\.tree-proof\.outputs\.runners-valid == 'true' &&/mu,
+            name,
+        );
+    }
+});
+
 await test("DSP uses Blacksmith ARM by default and respects reusable runner inputs", () => {
     const read = (file) =>
         readFileSync(
@@ -999,12 +1070,13 @@ await test("DSP uses Blacksmith ARM by default and respects reusable runner inpu
             ([, runner]) => runner,
         );
     const allowedReusable = new Set([
-        "${{ inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm' }}",
+        "blacksmith-4vcpu-ubuntu-2404-arm",
+        "${{ inputs.light-runner }}",
         "${{ inputs.gate-runner || inputs.runner }}",
         "${{ inputs.unit-runner || inputs.runner }}",
         "${{ inputs.db-runner || inputs.runner }}",
         "${{ inputs.browser-runner || inputs.runner }}",
-        "${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && (inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm') || inputs.db-runner || inputs.runner }}",
+        "${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && inputs.light-runner || inputs.db-runner || inputs.runner }}",
     ]);
     const reusableRunners = runners(read("reusable-ci"));
     assert.ok(reusableRunners.length);
@@ -1016,7 +1088,7 @@ await test("DSP uses Blacksmith ARM by default and respects reusable runner inpu
     }
     assert.match(
         read("reusable-ci"),
-        /uses: \.\/\.github\/workflows\/submit-mimir\.yml\n {8}with:\n {12}runner: \$\{\{ inputs\.light-runner \|\| 'blacksmith-4vcpu-ubuntu-2404-arm' \}\}/u,
+        /uses: \.\/\.github\/workflows\/submit-mimir\.yml\n {8}with:\n {12}runner: \$\{\{ inputs\.light-runner \}\}/u,
     );
     assert.match(
         read("reusable-ci"),
