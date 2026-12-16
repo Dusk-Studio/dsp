@@ -21,7 +21,7 @@ jobs:
             pull-requests: read
         uses: ./.github/workflows/reusable-ci.yml
         with:
-            runner: ubuntu-24.04-arm
+            runner: blacksmith-4vcpu-ubuntu-2404-arm
             postgres: true
             submit-mimir-results: false
             browser-shards: 1
