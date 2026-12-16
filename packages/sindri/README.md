@@ -45,7 +45,8 @@ the first pin bump. Run from the product root.
 
 For a custom command, run the product script under `dsp-heavy` and call
 `checkChanged` from `@dusk/sindri/changed`. Pass `units: "turbo"` for
-workspace tasks. Supply `intact(name)` for tasks such as `node --test`
+workspace tasks. When the root consumes an affected workspace, Turbo mode
+runs the full root `pnpm test:unit` command so root tests run too. Supply `intact(name)` for tasks such as `node --test`
 that cannot take Vitest flags. A synchronous `checks(plan)` replaces the
 static checks. It must throw on failure. Use it when the product has its
 own generation, lint or typecheck commands.

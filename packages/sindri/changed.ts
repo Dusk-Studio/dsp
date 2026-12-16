@@ -202,7 +202,8 @@ export function checkChanged(options: Options = {}, plan = changedPlan(options))
         run("lint", ...paths);
         run("exec", "oxfmt", "--check", ...paths);
     }
-    if (plan.full) return run("test:unit");
+    if (plan.full || (options.units === "turbo" && plan.root))
+        return run("test:unit");
     if (options.units !== "turbo") {
         return run(
             "test:unit",

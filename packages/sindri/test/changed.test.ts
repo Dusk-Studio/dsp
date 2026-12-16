@@ -20,7 +20,7 @@ afterEach(() => {
         rmSync(root, { recursive: true, force: true });
 });
 
-function fixture(format = false) {
+function fixture(format = false, rootConsumer = false) {
     const cwd = mkdtempSync(join(tmpdir(), "dsp-changed-"));
     roots.push(cwd);
     const env: NodeJS.ProcessEnv = {
@@ -33,6 +33,11 @@ function fixture(format = false) {
             process.env.PATH,
     };
     for (const key of [
+        "TURBO_ROOT_TURBO_JSON",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API",
+        "TURBO_REMOTE_CACHE_SIGNATURE_KEY",
         "GITHUB_EVENT_NAME",
         "GITHUB_EVENT_PATH",
         "CI_TREE_PROOF",
@@ -59,6 +64,7 @@ function fixture(format = false) {
         "package.json",
         JSON.stringify({
             name: "root",
+            dependencies: rootConsumer ? { lib: "workspace:*" } : {},
             packageManager: "pnpm@12.4.2",
             scripts: {
                 quality: "echo quality",
@@ -101,12 +107,9 @@ function fixture(format = false) {
     git("init", "-q");
     if (format) {
         execFileSync("oxfmt", ["apps", "packages"], { cwd, env });
-        // pnpm can create the lockfile on first run. Track it before comparing edits.
-        execFileSync(
-            "pnpm",
-            ["install", "--offline", "--no-frozen-lockfile", "--lockfile-only"],
-            { cwd, env },
-        );
+        // A nested pnpm invocation may generate a lockfile. Only explicit
+        // lockfile tests should treat it as an input to the next invocation.
+        write(".gitignore", "node_modules/\n.turbo/\npnpm-lock.yaml\n");
     }
     git("add", ".");
     git(
@@ -143,7 +146,7 @@ function fixture(format = false) {
         });
         return { status: result.status, output: result.stdout + result.stderr };
     }
-    return { write, git, plan, run, base, cwd };
+    return { write, git, plan, run, base, cwd, env };
 }
 
 test("Vitest follows imports across workspaces and widens only affected packages on harness edits", () => {
@@ -268,3 +271,37 @@ test("Turbo sends Vitest the base in each affected workspace", () => {
     expect(result.output).toContain("reads value");
     expect(result.output).not.toContain("unrelated failure");
 }, 20000);
+
+test("Turbo includes root tests when the root depends on a changed package", () => {
+    const { write, git, plan, cwd, env } = fixture(false, true);
+    write(
+        "scripts/consumer.test.ts",
+        'test("root consumer failure", () => expect(false).toBe(true))',
+    );
+    git("add", "scripts");
+    git(
+        "-c",
+        "user.name=Tester",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "root test",
+    );
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    write("packages/lib/value.ts", "export const value = 1;");
+    expect(plan()).toMatchObject({ full: false, root: true });
+    const result = spawnSync(
+        "node",
+        [
+            "--input-type=module",
+            "-e",
+            'import {checkChanged} from "' +
+                moduleUrl +
+                '"; checkChanged({units:"turbo",checks() {}})',
+        ],
+        { cwd, env, encoding: "utf8" },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stdout + result.stderr).toContain("root consumer failure");
+}, 15000);
