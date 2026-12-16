@@ -2,12 +2,14 @@
     "name": "@dusk/sindri",
     "private": true,
     "bin": {
+        "dsp-changed": "./changed-cli.ts",
         "dsp-heavy": "./heavy-cli.ts",
         "sindri": "./cli.ts"
     },
     "type": "module",
     "exports": {
         ".": "./index.ts",
+        "./changed": "./changed.ts",
         "./oxlint-plugin": "./oxlint-plugin/index.ts"
     },
     "scripts": {

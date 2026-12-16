@@ -16,6 +16,53 @@ Add a root script `"quality": "sindri quality"`. With Turborepo, register `"//#q
 
 For a pre-commit hook, put `pnpm exec sindri quality --staged` in an executable `.githooks/pre-commit` and add `git config core.hooksPath .githooks` to the product's `prepare` script.
 
+## Changed-code checks
+
+Set the product root script `"check:changed": "dsp-changed"` and run
+`pnpm check:changed`. Refresh bin links with `pnpm install --force` after
+the first pin bump. Run from the product root.
+
+- Local runs compare the working tree with the merge base of `origin/main`
+  and `HEAD`. They include staged, unstaged and untracked files and both
+  sides of moves. PRs use the event's base SHA if it is an ancestor of HEAD.
+- Markdown anywhere and all files under `docs/` drop out before selection.
+  A docs-only change exits before taking a heavy slot or running pnpm.
+  Unrecognized root files do not select checks.
+- For changes in `apps/*` or `packages/*`, pnpm lists the changed workspaces
+  and their transitive dependents. The command runs Turbo `check --only`
+  for those packages, then `pnpm lint` and `oxfmt --check` on their paths.
+  If the root depends on one, it also runs `tsc --noEmit` and includes `scripts/`.
+- Root Vitest runs through `pnpm test:unit` with selected directories and
+  `--changed <base> --passWithNoTests`. Use `dsp-changed --turbo` when
+  workspaces each expose a Vitest `test:unit` task. Shared test support,
+  fixtures, setup, runtime composition, package config and deleted files
+  remove the Vitest filter for all affected packages.
+- Workspace manifests, lockfile, shared config, scripts, tests, tooling,
+  patches, CI workflows, Git hooks, DSP pins and unknown workspaces run
+  `pnpm quality` and `pnpm test:unit` without filters. Missing history,
+  failed workspace selection and rejected tree proofs also widen the run.
+  Pushes always run in full. Vitest cannot trace SQL-only dependencies.
+
+For a custom command, run the product script under `dsp-heavy` and call
+`checkChanged` from `@dusk/sindri/changed`. Pass `units: "turbo"` for
+workspace tasks. When the root consumes an affected workspace, Turbo mode
+runs the full root `pnpm test:unit` command so root tests run too. Supply `intact(name)` for tasks such as `node --test`
+that cannot take Vitest flags. A synchronous `checks(plan)` replaces the
+static checks. It must throw on failure. Use it when the product has its
+own generation, lint or typecheck commands.
+
+CI can call `changedPlan()` alone. Before installation, import the mounted
+`packages/sindri/changed.ts` by relative path. Both entry points take
+`ignore(file)`, `fullWorkspace(file)` and `fullPackage(file)` predicates
+for product-specific paths. Markdown and docs always drop out first.
+
+A plan with `full: true` means every suite runs without selection. Otherwise
+`files` contains relevant paths, `packages` holds workspace names and relative
+paths, `root` marks a root consumer, and `base` is the comparison SHA.
+Skip empty selections. Pass `vitest` as arguments only to Vitest tasks.
+An empty argument list runs the whole selected package. Products own DB
+and browser selection, sharding, extra test owners and environment setup.
+
 ## Heavy local checks
 
 Wrap local test, typecheck and build runs with `pnpm exec dsp-heavy <cmd> [args…]`,
