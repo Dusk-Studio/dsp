@@ -300,6 +300,367 @@ await test("fork PRs select jobs without Turbo cache OIDC", () => {
     ]);
 });
 
+await test("turbo-remote-cache defaults to true, honors opt-out and fork safety, and skipped jobs report success", () => {
+    const workflow = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const inputDefault = workflow.match(
+        /^ {12}turbo-remote-cache:\n(?:^ {16}.*\n)*?^ {16}default: (\S+)$/mu,
+    )?.[1];
+    assert.equal(inputDefault, "true", "turbo-remote-cache must default to true");
+
+    const job = (name) =>
+        workflow.match(
+            new RegExp(`^    ${name}:\\n(?:^ {8}.*\\n|^\\n)*`, "m"),
+        )?.[0] ?? "";
+    const evaluateExpression = (expression, context) => {
+        const js = expression.replace(
+            /\b(inputs|needs|outputs|env)\.([\w-]+)/gu,
+            (_, root, key) => `${root}[${JSON.stringify(key)}]`,
+        );
+        return runInNewContext(
+            js,
+            {
+                cancelled: () => false,
+                always: () => true,
+                endsWith: (value, suffix) => String(value).endsWith(suffix),
+                contains: (list, value) => list.includes(value),
+                ...context,
+            },
+            { timeout: 1000 },
+        );
+    };
+    const evaluateField = (name, field, context) => {
+        const block = job(name);
+        const inline = block.match(
+            new RegExp(`^ {8,12}${field}: \\$\\{\\{ (.*) \\}\\}$`, "m"),
+        )?.[1];
+        const folded = block.match(
+            new RegExp(`^ {8,12}${field}: >-\\n((?:^ {12,16}.*\\n)+)`, "m"),
+        )?.[1];
+        const expression =
+            inline ??
+            folded
+                ?.replace(/\s+/gu, " ")
+                .trim()
+                .match(/^\$\{\{ (.*) \}\}$/u)?.[1];
+        assert.ok(expression, `${name}.${field}`);
+        return evaluateExpression(expression, context);
+    };
+    const evaluateStepIf = (jobName, stepPattern, context) => {
+        const match = job(jobName).match(
+            new RegExp(
+                `${stepPattern}[\\s\\S]*?\\n {14}if: \\$\\{\\{ (.*) \\}\\}$`,
+                "m",
+            ),
+        )?.[1];
+        assert.ok(match, `${jobName}:${stepPattern}`);
+        return evaluateExpression(match, context);
+    };
+
+    const baseInputs = {
+        "main-tree-skip": true,
+        "skip-docs-only": true,
+        "browser-selection": "selected",
+        "db-selection": "selected",
+        "db-shards": 2,
+        "browser-shards": 2,
+        "unit-shards": 2,
+        "browser-plan-command": "",
+        "browser-build-command": "pnpm ci:browser:build",
+        "tool-mode": false,
+        "mimir-run-id": 0,
+        "turbo-remote-cache": inputDefault === "true",
+    };
+    const baseNeeds = {
+        "tree-proof": {
+            result: "success",
+            outputs: {
+                reused: "",
+                "docs-only": "false",
+                "browser-shards": "[1,2]",
+                "unit-shards": "[1,2]",
+                "db-shards": "[1,2]",
+            },
+        },
+        plan: { result: "skipped", outputs: { "build-attempt": "" } },
+        "plan-cache": { result: "success", outputs: { "build-attempt": "1" } },
+        gate: { result: "skipped", outputs: { "tested-commit": "" } },
+        "gate-cache": {
+            result: "success",
+            outputs: { "tested-commit": "a".repeat(40) },
+        },
+        "browser-shard": { result: "skipped" },
+        "browser-shard-cache": { result: "success" },
+        "unit-shard": { result: "skipped" },
+        "unit-shard-cache": { result: "success" },
+        "db-shard": { result: "skipped" },
+        "db-shard-cache": { result: "success" },
+        "db-cache": { result: "skipped", outputs: { "tested-commit": "" } },
+        db: { result: "success", outputs: { "tested-commit": "a".repeat(40) } },
+        unit: { result: "success", outputs: { "tested-commit": "a".repeat(40) } },
+        browser: {
+            result: "success",
+            outputs: { "tested-commit": "a".repeat(40) },
+        },
+    };
+    const sameRepoPr = {
+        event_name: "pull_request",
+        repository: "Dusk-Studio/dsp",
+        job: "",
+        event: {
+            pull_request: {
+                draft: false,
+                head: { repo: { full_name: "Dusk-Studio/dsp" } },
+            },
+        },
+    };
+    const forkPr = {
+        event_name: "pull_request",
+        repository: "Dusk-Studio/dsp",
+        job: "",
+        event: {
+            pull_request: {
+                draft: false,
+                head: { repo: { full_name: "someone/dsp" } },
+            },
+        },
+    };
+
+    // Same-repo PR with default turbo-remote-cache: true uses cached jobs and never bypasses cache.
+    for (const [cached, uncached] of [
+        ["gate-cache", "gate"],
+        ["plan-cache", "plan"],
+        ["browser-shard-cache", "browser-shard"],
+        ["unit-shard-cache", "unit-shard"],
+        ["db-shard-cache", "db-shard"],
+    ]) {
+        const ctx = { inputs: baseInputs, needs: baseNeeds, github: sameRepoPr };
+        assert.equal(evaluateField(cached, "if", ctx), true, `PR runs ${cached}`);
+        assert.equal(
+            evaluateField(uncached, "if", ctx),
+            false,
+            `PR skips ${uncached}`,
+        );
+        if (cached !== "plan-cache") {
+            assert.equal(
+                evaluateStepIf("gate", "&prepare-turbo-cache", {
+                    ...ctx,
+                    github: { ...sameRepoPr, job: cached },
+                }),
+                true,
+                `PR fetches Turbo cache in ${cached}`,
+            );
+        }
+    }
+    assert.equal(
+        evaluateField("db-cache", "if", {
+            inputs: { ...baseInputs, "db-shards": 1 },
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        true,
+        "PR with db-shards=1 runs db-cache",
+    );
+
+    // Explicit opt-out (turbo-remote-cache: false) disables Turbo cache fetch and runs uncached plan.
+    const optOutInputs = { ...baseInputs, "turbo-remote-cache": false };
+    assert.equal(
+        evaluateField("plan", "if", {
+            inputs: optOutInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        true,
+        "opt-out runs uncached plan",
+    );
+    assert.equal(
+        evaluateField("plan-cache", "if", {
+            inputs: optOutInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        false,
+        "opt-out skips plan-cache",
+    );
+    assert.equal(
+        evaluateStepIf("gate", "&prepare-turbo-cache", {
+            inputs: optOutInputs,
+            needs: baseNeeds,
+            github: { ...sameRepoPr, job: "gate-cache" },
+        }),
+        false,
+        "opt-out skips Turbo cache fetch in *-cache jobs",
+    );
+
+    // Fork PRs stay on uncached jobs with default turbo-remote-cache: true.
+    const forkNeeds = {
+        ...baseNeeds,
+        plan: { result: "success", outputs: { "build-attempt": "1" } },
+        "plan-cache": { result: "skipped", outputs: { "build-attempt": "" } },
+        gate: { result: "success", outputs: { "tested-commit": "a".repeat(40) } },
+        "gate-cache": { result: "skipped", outputs: { "tested-commit": "" } },
+        "browser-shard": { result: "success" },
+        "browser-shard-cache": { result: "skipped" },
+        "unit-shard": { result: "success" },
+        "unit-shard-cache": { result: "skipped" },
+        "db-shard": { result: "success" },
+        "db-shard-cache": { result: "skipped" },
+    };
+    for (const [cached, uncached] of [
+        ["gate-cache", "gate"],
+        ["plan-cache", "plan"],
+        ["browser-shard-cache", "browser-shard"],
+        ["unit-shard-cache", "unit-shard"],
+        ["db-shard-cache", "db-shard"],
+    ]) {
+        const ctx = { inputs: baseInputs, needs: forkNeeds, github: forkPr };
+        assert.equal(
+            evaluateField(cached, "if", ctx),
+            false,
+            `fork skips ${cached}`,
+        );
+        assert.equal(
+            evaluateField(uncached, "if", ctx),
+            true,
+            `fork runs ${uncached}`,
+        );
+        assert.equal(
+            evaluateStepIf("gate", "&prepare-turbo-cache", {
+                ...ctx,
+                github: { ...forkPr, job: uncached },
+            }),
+            false,
+            `fork never fetches Turbo cache in ${uncached}`,
+        );
+    }
+    assert.equal(
+        evaluateField("db-cache", "if", {
+            inputs: { ...baseInputs, "db-shards": 1 },
+            needs: forkNeeds,
+            github: forkPr,
+        }),
+        false,
+        "fork skips db-cache",
+    );
+
+    // Skipped twins and empty selections let fan-in and downstream jobs report success.
+    assert.equal(
+        evaluateField("browser", "DSP_CI_SHARD_RESULT", {
+            inputs: baseInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        "success",
+    );
+    assert.equal(
+        evaluateField("unit", "DSP_CI_SHARD_RESULT", {
+            inputs: baseInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        "success",
+    );
+    assert.equal(
+        evaluateField("db", "DSP_CI_SHARD_RESULT", {
+            inputs: baseInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        "success",
+    );
+    assert.equal(
+        evaluateField("mark-tree", "if", {
+            inputs: baseInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        true,
+    );
+    assert.equal(
+        evaluateStepIf("browser-shard", "Require the browser build to pass", {
+            inputs: baseInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        false,
+        "browser-shard accepts succeeded plan-cache when plan is skipped",
+    );
+    assert.equal(
+        evaluateStepIf("browser-shard", "Require the browser build to pass", {
+            inputs: optOutInputs,
+            needs: forkNeeds,
+            github: sameRepoPr,
+        }),
+        false,
+        "browser-shard accepts succeeded plan when plan-cache is skipped",
+    );
+    const dbCacheSuccessNeeds = {
+        ...baseNeeds,
+        "db-shard": { result: "skipped" },
+        "db-shard-cache": { result: "skipped" },
+        "db-cache": {
+            result: "success",
+            outputs: { "tested-commit": "a".repeat(40) },
+        },
+    };
+    const dbSingleInputs = { ...baseInputs, "db-shards": 1 };
+    assert.equal(
+        evaluateField("db", "DSP_CI_AGGREGATE_ONLY", {
+            inputs: dbSingleInputs,
+            needs: dbCacheSuccessNeeds,
+            github: sameRepoPr,
+        }),
+        "true",
+    );
+    assert.equal(
+        evaluateStepIf("db", "Require cached DB job to pass", {
+            inputs: dbSingleInputs,
+            needs: dbCacheSuccessNeeds,
+            github: sameRepoPr,
+        }),
+        false,
+    );
+    const emptySelectionInputs = {
+        ...baseInputs,
+        "browser-selection": "empty",
+        "db-selection": "empty",
+    };
+    assert.equal(
+        evaluateField("browser", "if", {
+            inputs: emptySelectionInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        true,
+    );
+    assert.equal(
+        evaluateField("browser", "DSP_CI_AGGREGATE_ONLY", {
+            inputs: emptySelectionInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        "true",
+    );
+    assert.equal(
+        evaluateField("db", "if", {
+            inputs: emptySelectionInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        true,
+    );
+    assert.equal(
+        evaluateField("db", "DSP_CI_AGGREGATE_ONLY", {
+            inputs: emptySelectionInputs,
+            needs: baseNeeds,
+            github: sameRepoPr,
+        }),
+        "true",
+    );
+});
+
 await test("the opt-in browser build follows the plan and feeds both shard jobs", () => {
     const workflow = browserBuildWorkflow();
     const producer = workflow.job("plan");
