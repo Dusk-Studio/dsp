@@ -10,7 +10,7 @@ on:
             light-runner:
                 description: Ubuntu runner label for lightweight control, fan-in and Mimir jobs
                 type: string
-                default: ubuntu-latest
+                default: blacksmith-4vcpu-ubuntu-2404-arm
             gate-runner:
                 description: Optional Ubuntu runner label override for gate jobs
                 type: string
@@ -114,7 +114,7 @@ jobs:
             contents: read
             id-token: write
             pull-requests: read
-        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
+        runs-on: ${{ inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
         timeout-minutes: 5
         outputs:
             reused: ${{ steps.confirm-upload.outputs.reused }}
@@ -1198,7 +1198,7 @@ jobs:
             DSP_CI_REPORT_DIR: ${{ inputs.browser-selection != 'empty' && 'ci-reports/browser-blob' || '' }}
             DSP_CI_SHARD_RESULT: ${{ needs.browser-shard-cache.result != 'skipped' && needs.browser-shard-cache.result || needs.browser-shard.result }}
             DSP_CI_FLATTEN_REPORTS: "1"
-        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
+        runs-on: ${{ inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
         timeout-minutes: 20
         steps:
             - name: Summarize the empty browser plan
@@ -1469,7 +1469,7 @@ jobs:
             DSP_CI_TEST_KIND: unit
             DSP_CI_TEST_LABEL: Unit
             DSP_CI_SHARD_RESULT: ${{ needs.unit-shard-cache.result != 'skipped' && needs.unit-shard-cache.result || needs.unit-shard.result }}
-        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
+        runs-on: ${{ inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
         timeout-minutes: 5
         steps:
             - &download-shard-results
@@ -1597,7 +1597,7 @@ jobs:
         name: db
         needs: [tree-proof, db-shard, db-shard-cache, db-cache]
         if: ${{ always() && !inputs.mimir-run-id && !inputs.tool-mode && needs.tree-proof.outputs.docs-only != 'true' && (needs.tree-proof.result != 'success' || needs.tree-proof.outputs.reused != 'true') }}
-        runs-on: ${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && (inputs.light-runner || 'ubuntu-latest') || inputs.db-runner || inputs.runner }}
+        runs-on: ${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && (inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm') || inputs.db-runner || inputs.runner }}
         timeout-minutes: ${{ inputs.db-timeout-minutes }}
         outputs:
             tested-commit: >-
@@ -1714,7 +1714,7 @@ jobs:
                 needs.unit.result == 'success' &&
                 needs.browser.result == 'success' }}
         permissions: *read-contents
-        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
+        runs-on: ${{ inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
         timeout-minutes: 5
         steps:
             - name: Check out the reusable workflow source
@@ -1808,7 +1808,7 @@ jobs:
             actions: read
             contents: read
             id-token: write
-        runs-on: ${{ inputs.light-runner || 'ubuntu-latest' }}
+        runs-on: ${{ inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
         timeout-minutes: 10
         outputs:
             stage-key: ${{ steps.stage.outputs.key }}
@@ -1922,7 +1922,7 @@ jobs:
             id-token: write
         uses: ./.github/workflows/submit-mimir.yml
         with:
-            runner: ${{ inputs.light-runner || 'ubuntu-latest' }}
+            runner: ${{ inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm' }}
             mimir-url: ${{ inputs.mimir-url }}
             stage-key: ${{ needs.mimir-stage.outputs.stage-key }}
             source-run: ${{ inputs.mimir-run-id }}

@@ -988,7 +988,7 @@ if (turbo) {
     assert.equal(readFileSync(envFile, "utf8"), "");
 });
 
-await test("DSP uses hosted ARM and reusable jobs use runner inputs or light-runner", () => {
+await test("DSP uses Blacksmith ARM by default and respects reusable runner inputs", () => {
     const read = (file) =>
         readFileSync(
             new URL(`../.github/workflows/${file}.yml`, import.meta.url),
@@ -999,12 +999,12 @@ await test("DSP uses hosted ARM and reusable jobs use runner inputs or light-run
             ([, runner]) => runner,
         );
     const allowedReusable = new Set([
-        "${{ inputs.light-runner || 'ubuntu-latest' }}",
+        "${{ inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm' }}",
         "${{ inputs.gate-runner || inputs.runner }}",
         "${{ inputs.unit-runner || inputs.runner }}",
         "${{ inputs.db-runner || inputs.runner }}",
         "${{ inputs.browser-runner || inputs.runner }}",
-        "${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && (inputs.light-runner || 'ubuntu-latest') || inputs.db-runner || inputs.runner }}",
+        "${{ (inputs.db-shards != 1 || (!(github.event_name == 'push' && inputs.main-tree-skip) && inputs.db-selection == 'empty') || needs.db-cache.result != 'skipped') && (inputs.light-runner || 'blacksmith-4vcpu-ubuntu-2404-arm') || inputs.db-runner || inputs.runner }}",
     ]);
     const reusableRunners = runners(read("reusable-ci"));
     assert.ok(reusableRunners.length);
@@ -1016,9 +1016,23 @@ await test("DSP uses hosted ARM and reusable jobs use runner inputs or light-run
     }
     assert.match(
         read("reusable-ci"),
-        /uses: \.\/\.github\/workflows\/submit-mimir\.yml\n {8}with:\n {12}runner: \$\{\{ inputs\.light-runner \|\| 'ubuntu-latest' \}\}/u,
+        /uses: \.\/\.github\/workflows\/submit-mimir\.yml\n {8}with:\n {12}runner: \$\{\{ inputs\.light-runner \|\| 'blacksmith-4vcpu-ubuntu-2404-arm' \}\}/u,
     );
-    assert.match(read("ci"), /runner: ubuntu-24.04-arm/u);
+    assert.match(
+        read("reusable-ci"),
+        /light-runner:\n +description: [^\n]+\n +type: string\n +default: blacksmith-4vcpu-ubuntu-2404-arm$/mu,
+    );
+    for (const caller of ["ci", "mimir"]) {
+        assert.match(
+            read(caller),
+            /^ +runner: blacksmith-4vcpu-ubuntu-2404-arm$/mu,
+        );
+    }
+    const sizeRunners = runners(read("pr-size"));
+    assert.ok(sizeRunners.length);
+    for (const label of sizeRunners) {
+        assert.equal(label, "blacksmith-4vcpu-ubuntu-2404-arm");
+    }
 });
 
 await test("ci-turbo rejects write-only cache mode", () => {
