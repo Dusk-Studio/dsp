@@ -80,6 +80,7 @@ export function changedPlan(policy: Policy = {}): ChangedPlan {
             ...output(
                 "git",
                 "diff",
+                "--ignore-submodules=none",
                 "--name-only",
                 "--no-renames",
                 "-z",

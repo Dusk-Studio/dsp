@@ -24,7 +24,8 @@ the first pin bump. Run from the product root.
 
 - Local runs compare the working tree with the merge base of `origin/main`
   and `HEAD`. They include staged, unstaged and untracked files and both
-  sides of moves. PRs use the event's base SHA if it is an ancestor of HEAD.
+  sides of moves. DSP revision changes trigger full checks even when Git
+  hides submodule changes. PRs use the event's base SHA if it is an ancestor of HEAD.
 - Markdown anywhere and all files under `docs/` drop out before selection.
   A docs-only change exits before taking a heavy slot or running pnpm.
   Unrecognized root files do not select checks.
