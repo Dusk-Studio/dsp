@@ -99,7 +99,15 @@ function fixture(format = false) {
         'test("other failure", () => expect(false).toBe(true))',
     );
     git("init", "-q");
-    if (format) execFileSync("oxfmt", ["apps", "packages"], { cwd, env });
+    if (format) {
+        execFileSync("oxfmt", ["apps", "packages"], { cwd, env });
+        // pnpm can create the lockfile on first run. Track it before comparing edits.
+        execFileSync(
+            "pnpm",
+            ["install", "--offline", "--no-frozen-lockfile", "--lockfile-only"],
+            { cwd, env },
+        );
+    }
     git("add", ".");
     git(
         "-c",
