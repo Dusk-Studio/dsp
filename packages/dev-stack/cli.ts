@@ -11,6 +11,7 @@ import { type DevStackConfig } from "./index.ts";
 import { readServices, startServices } from "./services.ts";
 import { readLane, worktreeId } from "./state.ts";
 import { supervise } from "./supervisor.ts";
+import { testCommand } from "./test-command.ts";
 
 function isConfig(input: unknown): input is DevStackConfig {
     return (
@@ -65,6 +66,10 @@ async function control(path: string, command: string) {
 
 async function main() {
     const action = process.argv[2];
+    if (action === "test") {
+        process.exitCode = await testCommand(process.argv.slice(3));
+        return;
+    }
     const configPath = resolve(process.argv[3] ?? "dev.config.ts");
     const cache = join(
         process.env.XDG_CACHE_HOME || join(homedir(), ".cache"),
@@ -246,7 +251,7 @@ main().catch((error: unknown) => {
     // Product hooks and subprocesses can carry secrets in errors; only expose our own CLI guidance.
     if (
         error instanceof Error &&
-        /^(Usage:|Add \.dev-stack|Invalid dev\.config|Run dev:up|Dev startup|Local services|Dev lane teardown)/.test(
+        /^(Usage:|Test command failed to run|Add \.dev-stack|Invalid dev\.config|Run dev:up|Dev startup|Local services|Dev lane teardown)/.test(
             error.message,
         )
     )

@@ -20,7 +20,7 @@ export const readServices = async (directory: string) =>
         JSON.parse(await readFile(join(directory, "services.json"), "utf8")),
     );
 
-async function freePort() {
+export async function freePort() {
     const server = createServer();
     await new Promise<void>((resolve, reject) => {
         server.once("error", reject);

@@ -89,7 +89,7 @@ async function ready(url: string, stopped: () => boolean) {
     throw new Error("Dev process did not become ready");
 }
 
-async function stopChild(child: ChildProcess) {
+export async function stopChild(child: ChildProcess) {
     if (!child.pid) return;
     const pid = child.pid;
     const exited =
