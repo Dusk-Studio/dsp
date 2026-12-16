@@ -102,6 +102,10 @@ export const checkGraph = Effect.fnUntraced(function* (
             const layerIndexes = new Map(
                 layers.map((layer, index) => [layer.name, index]),
             );
+            const inRoot = picomatch(
+                (config.roots ?? []).map((root) => root + "/**"),
+                { dot: true },
+            );
             const ownerMatches = picomatch(config.owners ?? [], { dot: true });
             const ownerByFile = new Map<string, string | undefined>();
             const ownerOf = (file: string) => {
@@ -114,8 +118,10 @@ export const checkGraph = Effect.fnUntraced(function* (
                         message: `Ambiguous source.owners: ${file} matches ${found.join(", ")}`,
                         path: "source.owners",
                     });
-                ownerByFile.set(file, found[0]);
-                return found[0];
+                const owner =
+                    found[0] ?? (inRoot(file) ? dirname(file) : undefined);
+                ownerByFile.set(file, owner);
+                return owner;
             };
             for (const file of files) ownerOf(file);
             const ownerEdges = new Map<string, Map<string, ImportEdge[]>>();
@@ -234,19 +240,21 @@ export const checkGraph = Effect.fnUntraced(function* (
             }
             for (const owner of ownerEdges.keys())
                 if (!index.has(owner)) connect(owner);
-            // Flag every import inside a cycle group at its own line, so each
-            // import needs its own exception and a new one is never covered.
+
             for (const component of components) {
                 const members = new Set(component);
                 for (const origin of component)
                     for (const [target, found] of ownerEdges.get(origin) ?? [])
                         if (members.has(target))
-                            for (const edge of found)
+                            for (const edge of found) {
+                                if (edge.to === undefined) continue;
                                 add(
                                     edge,
                                     "owner-cycle",
                                     `Owner cycle among ${component.join(", ")}: ${origin} imports ${target}`,
+                                    [edge.from, edge.to],
                                 );
+                            }
             }
             return diagnostics;
         },

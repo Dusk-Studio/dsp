@@ -19,7 +19,13 @@ const exceptionPath = configText.check(
     ),
 );
 const exception = Schema.Struct({
-    rule: configText,
+    rule: configText.check(
+        Schema.makeFilter(
+            (rule) =>
+                rule !== "sindri/owner-cycle" ||
+                "use .sindri-owner-cycles for exact cyclic imports",
+        ),
+    ),
     files: Schema.Record(
         exceptionPath,
         Schema.Int.check(Schema.isGreaterThan(0)),
