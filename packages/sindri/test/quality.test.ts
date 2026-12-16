@@ -33,6 +33,7 @@ function fixture(config: Record<string, unknown>, files: Record<string, string>)
     function git(...args: string[]) {
         const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
         if (result.status !== 0) throw new Error(result.stderr);
+        return result.stdout;
     }
     write("package.json", '{"name":"fixture","type":"module"}\n');
     write(
@@ -64,6 +65,7 @@ function fixture(config: Record<string, unknown>, files: Record<string, string>)
     return {
         git,
         write,
+        env,
         oxlintReport(output: string) {
             write(".git/oxlint-report.json", output);
             write(
@@ -356,6 +358,11 @@ test("ratchets exact cyclic imports without owners, including changes inside an 
     );
     const grown = repo.run("--changed", "--base", "HEAD");
     expect(grown.output).toContain("cannot grow");
+    repo.write(".git/shallow", repo.git("rev-parse", "HEAD"));
+    repo.env.GITHUB_ACTIONS = "true";
+    repo.env.TURBO_SCM_BASE = "origin/main";
+    const shallow = repo.run("--changed", "--base", "HEAD");
+    expect(shallow.output).toContain("cannot grow against origin/main");
     repo.write("logic/runtime/start.ts", "export {};\n");
     const stale = repo.run("--changed");
     expect(stale.output.match(/Stale/g)).toHaveLength(3);

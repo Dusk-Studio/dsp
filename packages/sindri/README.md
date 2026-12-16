@@ -135,7 +135,7 @@ pnpm exec sindri quality
 
 Each line is one JSON pair of repository-relative paths, importer first and resolved target second. Repeated imports need repeated lines. Moving a line within a file is free. Adding a cyclic import fails even inside an existing component. Switching targets also fails. Counted exceptions cannot cover `sindri/owner-cycle`.
 
-Delete stale lines in the same change that breaks a cycle. Sindri rejects additions against `HEAD` and the merge base with `origin/main` (first parent if unavailable). GitHub Actions uses the first parent in place of the merge base. Sindri also checks `--base` or `TURBO_SCM_BASE` when set. The reusable workflow checks out the PR merge commit and its parents. Other CI callers must supply the comparison commit in `TURBO_SCM_BASE` and fetch it. Partial runs report all owner cycles and baseline violations because a resolver change can create a cycle in untouched files.
+Delete stale lines in the same change that breaks a cycle. Sindri rejects additions against `HEAD` and the merge base with `origin/main` (first parent if unavailable). GitHub Actions uses the first parent in place of the merge base. A shallow checkout without that parent must fetch the comparison commit and set `TURBO_SCM_BASE` to it. Sindri also checks `--base` or `TURBO_SCM_BASE` when set. The reusable workflow checks out the PR merge commit and its parents. Other CI callers must supply the comparison commit in `TURBO_SCM_BASE` and fetch it. Partial runs report all owner cycles and baseline violations because a resolver change can create a cycle in untouched files.
 
 ### `quality.commands`
 

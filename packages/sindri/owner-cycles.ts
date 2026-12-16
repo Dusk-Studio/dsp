@@ -68,19 +68,28 @@ const committedBaseline = Effect.fnUntraced(function* (
 // A local commit already includes any edits to the snapshot. Compare the
 // branch too, independently of the ref used for partial file selection.
 const branchBase = Effect.fnUntraced(function* (root: string) {
-    if (process.env.GITHUB_ACTIONS === "true") return "HEAD^1";
-    const merge = yield* runCommand(
-        "git",
-        ["merge-base", "HEAD", "origin/main"],
-        { cwd: root },
-    );
-    if (merge.code === 0) return merge.stdout.trim();
+    const actions = process.env.GITHUB_ACTIONS === "true";
+    if (!actions) {
+        const merge = yield* runCommand(
+            "git",
+            ["merge-base", "HEAD", "origin/main"],
+            { cwd: root },
+        );
+        if (merge.code === 0) return merge.stdout.trim();
+    }
     const parent = yield* runCommand(
         "git",
         ["rev-parse", "--verify", "--quiet", "HEAD^1"],
         { cwd: root },
     );
-    return parent.code === 0 ? "HEAD^1" : "HEAD";
+    if (parent.code === 0) return "HEAD^1";
+    if (!actions) return "HEAD";
+    if (process.env.TURBO_SCM_BASE) return process.env.TURBO_SCM_BASE;
+    return yield* Effect.fail(
+        new Error(
+            "Fetch the first parent or set TURBO_SCM_BASE to a fetched commit",
+        ),
+    );
 });
 
 export const checkSource = Effect.fnUntraced(function* (
