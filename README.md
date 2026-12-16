@@ -59,7 +59,6 @@ Run the local test commands from the repository root with Heimdall. `heim env ru
 
 - `NODE_ENV=test`.
 - `TEST_DATABASE_URL`: a loopback Postgres URL naming `dusk_shared_test` on port 5432. Its role owns the template, can create and drop databases, and can terminate sessions on the template. The self-tests create, modify and drop only `dusk_shared_test` and databases named `dusk_shared_test_*`: worker copies, scenario fixtures and their scenario templates.
-- `TEST_DATABASE_ADMIN_URL`: the local Postgres maintenance URL for manual setup. The tests use `TEST_DATABASE_URL`.
 - `REDIS_URL`: a plaintext `redis://` loopback URL with a database index above zero. The self-tests flush Redis databases from that index upward, so point it at a dedicated Redis instance. Without it, the Redis claim test fails with a message asking for it.
 - `TEST_DB_LANE`: optional. Set a distinct value for each concurrent run that shares the template.
 
