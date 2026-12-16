@@ -141,6 +141,7 @@ export async function supervise(
                     status,
                     id,
                     project: config.project,
+                    managed: !config.services,
                     root: process.cwd(),
                     urls,
                 }),
