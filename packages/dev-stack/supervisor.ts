@@ -148,7 +148,7 @@ export async function supervise(
             );
         });
     });
-    // A worktree lock is held by the flock parent for the entire supervisor lifetime.
+    // The supervisor inherits the worktree lock through cleanup.
     await unlink(controlPath).catch(() => {});
     await new Promise<void>((resolve, reject) => {
         control.once("error", reject);

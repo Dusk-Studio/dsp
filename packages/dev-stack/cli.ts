@@ -174,7 +174,8 @@ async function main() {
         child = spawn(
             "flock",
             [
-                "-no",
+                // Keep the lock in the supervisor if SIGTERM reaches flock first.
+                "-n",
                 "-E",
                 "75",
                 join(registry, `${id}.lock`),
