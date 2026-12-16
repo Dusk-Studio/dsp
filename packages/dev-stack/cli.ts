@@ -8,7 +8,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { type DevStackConfig } from "./index.ts";
-import { readServices, startServices } from "./services.ts";
+import { manageServices, readServices } from "./services.ts";
 import { readLane, worktreeId } from "./state.ts";
 import { supervise } from "./supervisor.ts";
 import { testCommand } from "./test-command.ts";
@@ -78,8 +78,8 @@ async function main() {
     const registry = join(cache, "lanes");
     await mkdir(registry, { recursive: true, mode: 0o700 });
     const script = fileURLToPath(import.meta.url);
-    if (action === "services") {
-        await startServices(join(cache, "services"));
+    if (action === "services" || action === "stop-services") {
+        await manageServices(cache, action === "services" ? "start" : "stop");
         return;
     }
     if (action === "ls") {
@@ -98,8 +98,9 @@ async function main() {
     const id = await worktreeId(root);
     const socket = join(registry, `${id}.sock`);
     if (action === "down") {
+        let response;
         try {
-            await control(socket, "stop");
+            response = await control(socket, "stop");
         } catch {
             console.log("No dev lane running");
             return;
@@ -108,6 +109,8 @@ async function main() {
             try {
                 await control(socket, "status");
             } catch {
+                if (response.includes('"managed":true'))
+                    await manageServices(cache, "stop");
                 console.log("Dev lane stopped; database dropped");
                 return;
             }
@@ -133,6 +136,7 @@ async function main() {
         return;
     }
     if (action === "supervise") {
+        if (!config.services) await manageServices(cache, "start");
         await supervise(
             config,
             config.services ?? (await readServices(join(cache, "services"))),
@@ -141,7 +145,9 @@ async function main() {
         return;
     }
     if (action !== "up")
-        throw new Error("Usage: dsp-dev up|down|ls|login [dev.config.ts]");
+        throw new Error(
+            "Usage: dsp-dev up|down|ls|login|stop-services [dev.config.ts]",
+        );
     if (
         spawnSync("git", ["check-ignore", "-q", ".dev-stack/state.json"])
             .status !== 0
@@ -165,34 +171,10 @@ async function main() {
     await chmod(logPath, 0o600);
     let child;
     try {
-        if (!config.services) {
-            await new Promise<void>((done, reject) => {
-                const setup = spawn(
-                    "flock",
-                    [
-                        "-x",
-                        join(cache, "services.lock"),
-                        process.execPath,
-                        script,
-                        "services",
-                    ],
-                    { stdio: ["ignore", log.fd, log.fd] },
-                );
-                setup.once("error", reject);
-                setup.once("exit", (code) =>
-                    code === 0
-                        ? done()
-                        : reject(
-                              new Error(
-                                  `Local services failed; private log: ${logPath}`,
-                              ),
-                          ),
-                );
-            });
-        }
         child = spawn(
             "flock",
             [
+                // Keep the lock in the supervisor if SIGTERM reaches flock first.
                 "-n",
                 "-E",
                 "75",

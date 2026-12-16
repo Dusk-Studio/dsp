@@ -1,5 +1,11 @@
 {
-    "ignoreBinaries": ["flock", "pg_ctl", "setpriv", "valkey-server"],
+    "ignoreBinaries": [
+        "flock",
+        "pg_ctl",
+        "setpriv",
+        "systemd-run",
+        "valkey-server"
+    ],
     "workspaces": {
         ".": {
             "entry": [

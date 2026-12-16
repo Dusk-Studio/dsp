@@ -141,13 +141,14 @@ export async function supervise(
                     status,
                     id,
                     project: config.project,
+                    managed: !config.services,
                     root: process.cwd(),
                     urls,
                 }),
             );
         });
     });
-    // A worktree lock is held by the flock parent for the entire supervisor lifetime.
+    // The supervisor inherits the worktree lock through cleanup.
     await unlink(controlPath).catch(() => {});
     await new Promise<void>((resolve, reject) => {
         control.once("error", reject);
