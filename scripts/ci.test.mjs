@@ -505,6 +505,38 @@ function browserBuildWorkflow() {
     };
 }
 
+await test("browser merge requires successful setup and shards", () => {
+    const browser = browserBuildWorkflow().job("browser");
+    const merge = browser.match(
+        /- run: pnpm ci:browser:merge\n +if: \$\{\{ (.*) \}\}/u,
+    )?.[1];
+    const verdict = browser.match(
+        /- name: Require every browser shard to pass\n +if: \$\{\{ (.*) \}\}/u,
+    )?.[1];
+    assert.ok(merge && verdict);
+    for (const [setup, result, dir, replayed, shouldMerge, shouldFail] of [
+        [false, "failure", "reports", false, false, true],
+        [false, "success", "reports", false, false, false],
+        [true, "failure", "reports", false, false, true],
+        [true, "success", "reports", false, true, false],
+        [true, "success", "reports", true, false, false],
+        [true, "success", "", false, false, false],
+        [true, "skipped", "", false, false, false],
+    ]) {
+        const context = {
+            success: () => setup,
+            cancelled: () => false,
+            env: {
+                DSP_CI_REPORT_DIR: dir,
+                DSP_CI_SHARD_RESULT: result,
+                DSP_CI_BROWSER_ALL_REPLAYED: String(replayed),
+            },
+        };
+        assert.equal(runInNewContext(verdict, context), shouldFail);
+        assert.equal(runInNewContext(merge, context), shouldMerge);
+    }
+});
+
 await test("tree-proof fallback env belongs only to test jobs", () => {
     const source = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),

@@ -1373,7 +1373,7 @@ jobs:
                   printf '\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
                   exit 1
             - run: pnpm ci:browser:merge
-              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && env.DSP_CI_BROWSER_ALL_REPLAYED != 'true' }}
+              if: ${{ success() && env.DSP_CI_SHARD_RESULT == 'success' && env.DSP_CI_REPORT_DIR != '' && env.DSP_CI_BROWSER_ALL_REPLAYED != 'true' }}
             - &require-tested-shards
               name: Confirm every shard ran tests
               id: proof-eligibility
