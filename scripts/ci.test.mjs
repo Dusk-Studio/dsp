@@ -1893,10 +1893,47 @@ await test("prepare rejects local paths in PR text and commits without echoing t
                 assert.equal(path, "./dsp/packages/sindri/local-path.ts");
                 return rule;
             },
-            context: { payload: { pull_request: { title, body, number: 1 } } },
+            context: {
+                payload: {
+                    pull_request: {
+                        title,
+                        body,
+                        base: { sha: "base" },
+                        head: { sha: "head" },
+                    },
+                },
+            },
             github: {
-                rest: { pulls: {} },
-                paginate: async () => [{ sha: "abc", commit: { message } }],
+                rest: {
+                    repos: {
+                        async compareCommitsWithBasehead({
+                            basehead,
+                            page,
+                            per_page,
+                        }) {
+                            assert.equal(basehead, "base...head");
+                            const commits = Array.from(
+                                { length: 251 },
+                                (_, index) => ({
+                                    sha: String(index),
+                                    commit: {
+                                        message:
+                                            index === 250 ? message : relative,
+                                    },
+                                }),
+                            );
+                            return {
+                                data: {
+                                    total_commits: commits.length,
+                                    commits: commits.slice(
+                                        (page - 1) * per_page,
+                                        page * per_page,
+                                    ),
+                                },
+                            };
+                        },
+                    },
+                },
             },
             core: { setFailed: (error) => errors.push(error) },
         });

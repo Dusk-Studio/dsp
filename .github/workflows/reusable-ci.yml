@@ -191,11 +191,19 @@ jobs:
                       if (hasLocalPath(pr.title) || hasLocalPath(pr.body ?? '')) {
                           core.setFailed('PR title or body: ' + localPathMessage);
                       }
-                      const commits = await github.paginate(github.rest.pulls.listCommits, {
-                          ...context.repo, pull_number: pr.number, per_page: 100,
-                      });
-                      for (const { sha, commit } of commits) {
-                          if (hasLocalPath(commit.message)) core.setFailed('Commit ' + sha + ': ' + localPathMessage);
+                      // pulls.listCommits stops at 250 even with pagination.
+                      const basehead = `${pr.base.sha}...${pr.head.sha}`;
+                      let checked = 0;
+                      for (let page = 1; ; page++) {
+                          const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                              ...context.repo, basehead, page, per_page: 100,
+                          });
+                          for (const { sha, commit } of data.commits) {
+                              if (hasLocalPath(commit.message)) core.setFailed('Commit ' + sha + ': ' + localPathMessage);
+                          }
+                          checked += data.commits.length;
+                          if (checked >= data.total_commits) break;
+                          if (!data.commits.length) throw new Error('Incomplete PR commit comparison');
                       }
             - name: Check docs-only diff and PR proof eligibility
               id: preflight

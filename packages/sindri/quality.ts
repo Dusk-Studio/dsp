@@ -69,11 +69,7 @@ export const runQuality = Effect.fnUntraced(function* (
                 const paths = yield* checkLocalPaths(
                     root,
                     options,
-                    options.staged
-                        ? []
-                        : working.untracked.filter((file) =>
-                              selectedSet.has(file),
-                          ),
+                    working,
                     config.quality.localPathExceptions,
                 );
                 if (!graphEnabled) return paths;

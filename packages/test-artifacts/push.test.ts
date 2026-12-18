@@ -276,7 +276,7 @@ it("pushes timings and findings for distinct Sindri checks across retries and re
         name: "oxlint",
         format: "tsc",
         command: [
-            process.execPath,
+            "node",
             "-e",
             `require('node:fs').writeFileSync('.git/${file}.time', new Date().toISOString());
 console.log('${file}(1,2): error TS2322: Wrong type');
@@ -291,7 +291,7 @@ console.error('Raw failure ${code}'); process.exit(${code})`,
     };
     const clean = {
         name: "oxlint",
-        command: [process.execPath, "-e", ""],
+        command: ["node", "-e", ""],
     };
     try {
         expect(git.status, git.stderr?.toString()).toBe(0);
@@ -354,7 +354,7 @@ console.error('Raw failure ${code}'); process.exit(${code})`,
         );
         const checks = report.checkRuns ?? [];
         expect(checks.map(({ name }) => name)).toEqual(report.checks);
-        expect(new Set(checks.map(({ checkKey }) => checkKey)).size).toBe(8);
+        expect(new Set(checks.map(({ checkKey }) => checkKey)).size).toBe(9);
         const identity = ({ checkKey, name }: (typeof checks)[number]) => ({
             checkKey,
             name,
@@ -373,7 +373,9 @@ console.error('Raw failure ${code}'); process.exit(${code})`,
                 Date.parse(finishedAt ?? ""),
             );
         }
-        const [, lint, , firstCheck, secondCheck, brokenCheck] = checks;
+        const [lint, firstCheck, secondCheck, brokenCheck] = checks.filter(
+            ({ name }) => name === "oxlint",
+        );
         if (!lint || !firstCheck || !secondCheck || !brokenCheck)
             throw new Error("Missing check in the inventory");
         for (const [check, time] of [

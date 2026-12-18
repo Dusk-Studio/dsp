@@ -32,7 +32,7 @@ only cover files. Inline comments cannot disable the rule.
 
 Sindri checks added lines in the index for `--staged`, or against the chosen
 base for `--changed`. Full runs use `TURBO_SCM_BASE` or the owner-cycle branch
-comparison. Both working-tree modes include untracked files.
+comparison. Both working-tree modes include untracked files. Before the first commit, a full run checks every working file.
 
 Shared CI checks PR titles, bodies and commit messages even on docs-only PRs.
 Include `edited` in the caller's `pull_request.types` so edits trigger a new run.
