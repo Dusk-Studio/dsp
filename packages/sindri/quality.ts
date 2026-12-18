@@ -10,6 +10,7 @@ import type { SindriContext } from "./contracts.ts";
 import { applyExceptions } from "./exceptions.ts";
 import { selectFiles, workingFiles } from "./file-selection.ts";
 import { SourceConfigError } from "./layers.ts";
+import { checkLocalPaths } from "./local-path-check.ts";
 import { deadCode, formatFiles, lintFiles } from "./native-tools.ts";
 import { checkSource } from "./owner-cycles.ts";
 
@@ -62,14 +63,29 @@ export const runQuality = Effect.fnUntraced(function* (
         { name: "oxfmt", task: formatFiles(root, working.files) },
         { name: "oxlint", task: lintFiles(root, working.files) },
         { name: "knip", task: deadCode(root) },
-        ...(graphEnabled
-            ? [
-                  {
-                      name: "sindri",
-                      task: checkSource(root, source, working, options.base),
-                  },
-              ]
-            : []),
+        {
+            name: "sindri",
+            task: Effect.gen(function* () {
+                const paths = yield* checkLocalPaths(
+                    root,
+                    options,
+                    options.staged
+                        ? []
+                        : working.untracked.filter((file) =>
+                              selectedSet.has(file),
+                          ),
+                    config.quality.localPathExceptions,
+                );
+                if (!graphEnabled) return paths;
+                const graph = yield* checkSource(
+                    root,
+                    source,
+                    working,
+                    options.base,
+                );
+                return [...paths, ...graph];
+            }),
+        },
     ];
     const occurrences = new Map<string, number>();
     const commands = (config.quality.commands ?? []).map(
@@ -184,6 +200,7 @@ export const runQuality = Effect.fnUntraced(function* (
                 (item) =>
                     !partial ||
                     selectedSet.has(item.file) ||
+                    (item.tool === "sindri" && item.rule === "local-path") ||
                     (item.tool === "sindri" && item.rule === "owner-cycle"),
             ),
             ...commandDiagnostics,

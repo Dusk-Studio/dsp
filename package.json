@@ -3,6 +3,7 @@
     "private": true,
     "type": "module",
     "scripts": {
+        "prepare": "git config core.hooksPath .githooks",
         "ci:gate": "node scripts/ci.mjs gate",
         "ci:unit": "node scripts/ci.mjs unit",
         "ci:browser": "node scripts/ci.mjs browser",

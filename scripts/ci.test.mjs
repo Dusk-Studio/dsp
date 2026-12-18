@@ -1862,3 +1862,48 @@ with zipfile.ZipFile(archive, "w") as zf:
         }
     }
 });
+
+await test("prepare rejects local paths in PR text and commits without echoing them", async () => {
+    const prepare = browserBuildWorkflow().job("tree-proof");
+    const script = prepare.match(
+        /- name: Check PR and commit text for local paths\n[^]*?script: \|\n((?:^ {22}.*\n)+)/mu,
+    )?.[1];
+    assert.ok(script);
+    const rule = await import("../packages/sindri/local-path.ts");
+    const leak = [
+        "/home",
+        "example",
+        "remnants",
+        "code",
+        "primary",
+        "mimir",
+        "docs",
+        "ops-triage.md",
+    ].join("/");
+    const relative = "voodoo docs/ops-triage.md";
+    for (const [title, body, message, blocked] of [
+        [leak, null, relative, true],
+        [relative, `See [docs](${leak})`, relative, true],
+        [relative, relative, leak, true],
+        [relative, relative, relative, false],
+    ]) {
+        const errors = [];
+        await runInNewContext(`(async () => { ${script} })()`, {
+            require: (path) => {
+                assert.equal(path, "./dsp/packages/sindri/local-path.ts");
+                return rule;
+            },
+            context: { payload: { pull_request: { title, body, number: 1 } } },
+            github: {
+                rest: { pulls: {} },
+                paginate: async () => [{ sha: "abc", commit: { message } }],
+            },
+            core: { setFailed: (error) => errors.push(error) },
+        });
+        assert.equal(errors.length, blocked ? 1 : 0);
+        if (blocked) {
+            assert.match(errors[0], /repo-relative/u);
+            assert.ok(!errors[0].includes(leak));
+        }
+    }
+});

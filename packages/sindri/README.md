@@ -14,7 +14,28 @@ pnpm add -Dw '@dusk/sindri@workspace:*'
 
 Add a root script `"quality": "sindri quality"`. With Turborepo, register `"//#quality": { "cache": false }`. Never make a command in `quality.commands` call `sindri quality`, because that recurses.
 
-For a pre-commit hook, put `pnpm exec sindri quality --staged` in an executable `.githooks/pre-commit` and add `git config core.hooksPath .githooks` to the product's `prepare` script.
+## Local paths
+
+Set `git config core.hooksPath .githooks` in the product's root `prepare` script.
+Add these executable shell hooks in the product when you bump DSP:
+
+- `.githooks/pre-commit` runs `pnpm exec sindri quality --staged`.
+- `.githooks/commit-msg` runs `pnpm exec sindri commit-msg "$1"`.
+
+`sindri/local-path` rejects Linux and macOS home paths with a literal account
+name and a trailing slash. It also rejects tilde paths with at least two
+components and a non-hidden first directory. Use repo-relative paths or name
+the checkout. Machine names, URLs, dot directories under tilde and placeholders
+such as `/home/<user>/repo` are fine. For fixtures that need literal paths,
+list exact repo-relative filenames in `quality.localPathExceptions`. Exceptions
+only cover files. Inline comments cannot disable the rule.
+
+Sindri checks added lines in the index for `--staged`, or against the chosen
+base for `--changed`. Full runs use `TURBO_SCM_BASE` or the owner-cycle branch
+comparison. Both working-tree modes include untracked files.
+
+Shared CI checks PR titles, bodies and commit messages even on docs-only PRs.
+Include `edited` in the caller's `pull_request.types` so edits trigger a new run.
 
 ## Changed-code checks
 
@@ -310,7 +331,7 @@ Every mode runs every tool on the whole workspace. Selection filters findings fr
 
 Each tool and configured command has 20 minutes to finish. A run past that limit counts as a tool failure.
 
-`--changed` and `--staged` cannot be combined. `--base` requires `--changed`. Staged mode reads files from the working tree, so unstaged edits to a staged file are checked as they stand on disk.
+`--changed` and `--staged` cannot be combined. `--base` requires `--changed`. Except for the local path check, staged mode reads files from the working tree, so unstaged edits to a staged file are checked as they stand on disk.
 
 ## Output and exit codes
 
@@ -382,9 +403,9 @@ Human output prints `file:line [tool/rule] message` with a column when available
 }
 ```
 
-`checkRuns` lists every check that ran, including passing checks and checks that failed to start. Each has a unique, nonempty `checkKey` and a display `name`. Diagnostics, command violations and tool failures each carry the producing check's `checkKey`. Counted-exception findings belong to `builtin:sindri`, which also covers graph findings. Evaluating exceptions adds that check to `checkRuns` even when graph checks are disabled. The legacy `checks` array remains the display list printed by the CLI.
+`checkRuns` lists every check that ran, including passing checks and checks that failed to start. Each has a unique, nonempty `checkKey` and a display `name`. Diagnostics, command violations and tool failures each carry the producing check's `checkKey`. `builtin:sindri` covers local paths, graph findings and counted exceptions. The legacy `checks` array remains the display list printed by the CLI.
 
-Each check has `startedAt` and `finishedAt` in UTC ISO 8601 with millisecond precision. Timing starts when Sindri begins the check, including a failed launch attempt, and ends when it has the result or tool failure. With both graph checks and counted exceptions enabled, `builtin:sindri` spans from the start of the graph check through exception evaluation. With only one enabled, it records that phase alone.
+Each check has `startedAt` and `finishedAt` in UTC ISO 8601 with millisecond precision. Timing starts when Sindri begins the check, including a failed launch attempt, and ends when it has the result or tool failure. `builtin:sindri` runs from the start of the local path check through exception evaluation.
 
 Treat keys as opaque strings. Built-in keys are `builtin:<name>`. Command keys are `command:<sha256>:<occurrence>`. Sindri hashes the JSON array of the configured name, argument array and format, with `null` for an omitted format. The one-based occurrence separates identical entries. Moving a distinct entry, changing the run mode or repeating the run keeps its key. Changing the name, arguments or format gives a command a new key.
 

@@ -5,6 +5,7 @@ import picomatch from "picomatch";
 
 import { runCommand } from "./command.ts";
 import type { Diagnostic } from "./config.ts";
+import { branchBase } from "./file-selection.ts";
 import { checkGraph } from "./graph-checks.ts";
 import type { SourceFacts } from "./layers.ts";
 
@@ -63,33 +64,6 @@ const committedBaseline = Effect.fnUntraced(function* (
     ]);
     if (!listing) return undefined;
     return entries(yield* git(["cat-file", "blob", `${base}:${baseline}`]));
-});
-
-// A local commit already includes any edits to the snapshot. Compare the
-// branch too, independently of the ref used for partial file selection.
-const branchBase = Effect.fnUntraced(function* (root: string) {
-    const actions = process.env.GITHUB_ACTIONS === "true";
-    if (!actions) {
-        const merge = yield* runCommand(
-            "git",
-            ["merge-base", "HEAD", "origin/main"],
-            { cwd: root },
-        );
-        if (merge.code === 0) return merge.stdout.trim();
-    }
-    const parent = yield* runCommand(
-        "git",
-        ["rev-parse", "--verify", "--quiet", "HEAD^1"],
-        { cwd: root },
-    );
-    if (parent.code === 0) return "HEAD^1";
-    if (!actions) return "HEAD";
-    if (process.env.TURBO_SCM_BASE) return process.env.TURBO_SCM_BASE;
-    return yield* Effect.fail(
-        new Error(
-            "Fetch the first parent or set TURBO_SCM_BASE to a fetched commit",
-        ),
-    );
 });
 
 export const checkSource = Effect.fnUntraced(function* (

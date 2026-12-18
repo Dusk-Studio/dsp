@@ -1,0 +1,6 @@
+#!/bin/sh
+# Knip loads the DB test config. Static checks never connect to the database.
+export NODE_ENV=test TEST_DATABASE_URL=postgresql://localhost:5432/dusk_shared_test
+# CI wiring tests create Git repositories and would inherit the commit's index.
+export CI_STATIC_ONLY=1
+exec pnpm exec sindri quality --staged
