@@ -7,6 +7,8 @@ import {
     open,
     readdir,
     readFile,
+    realpath,
+    rm,
     writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -78,7 +80,10 @@ function loaded(unit: string) {
     );
 }
 
-export async function manageServices(cache: string, action: "start" | "stop") {
+export async function manageServices(
+    cache: string,
+    action: "start" | "stop" | "stop-units",
+) {
     // flock locks the shared open file description until this handle closes.
     await using lock = await open(join(cache, "services.lock"), "a", 0o600);
     if (
@@ -90,7 +95,8 @@ export async function manageServices(cache: string, action: "start" | "stop") {
     const directory = join(cache, "services");
     if (action === "start") return await startServices(directory);
 
-    if (!hasManager()) return;
+    const managed = hasManager();
+    if (!managed && action === "stop-units") return;
     // The supervisor socket closes just before its parent releases the lane lock.
     // A concurrent up takes that lock before requesting the services lock.
     const registry = join(cache, "lanes");
@@ -104,8 +110,71 @@ export async function manageServices(cache: string, action: "start" | "stop") {
     }
     for (const server of ["valkey", "postgres"]) {
         const unit = unitName(directory, server);
-        if (loaded(unit)) await run(["systemctl", "--user", "stop", unit]);
+        if (managed && loaded(unit)) {
+            await run(["systemctl", "--user", "stop", unit]);
+        } else if (action === "stop") {
+            if (server === "postgres")
+                await stopDaemon(
+                    join(directory, "postgres"),
+                    "postmaster.pid",
+                    "postgres",
+                    "SIGINT",
+                );
+            else
+                await stopDaemon(
+                    directory,
+                    "valkey.pid",
+                    "valkey-server",
+                    "SIGTERM",
+                );
+        }
     }
+}
+
+async function stopDaemon(
+    directory: string,
+    file: string,
+    command: string,
+    signal: NodeJS.Signals,
+) {
+    const path = join(directory, file);
+    const contents = await readFile(path, "utf8").catch(
+        (error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+        },
+    );
+    if (contents === undefined) return;
+    const first = contents.split("\n")[0] ?? "";
+    const pid = Number(first);
+    if (!/^[1-9]\d*$/.test(first) || pid <= 1 || pid > 2147483647)
+        throw new Error("Local services found an invalid PID in " + file);
+
+    // A stale PID can belong to another worktree or an unrelated process.
+    try {
+        const proc = "/proc/" + pid;
+        if (
+            (await realpath(proc + "/cwd")) !== (await realpath(directory)) ||
+            (await readFile(proc + "/comm", "utf8")).trim() !== command
+        )
+            throw new Error("Local services refused an unrelated PID in " + file);
+        process.kill(pid, signal);
+        for (let attempt = 0; ; attempt++) {
+            process.kill(pid, 0);
+            if (attempt >= 100)
+                throw new Error("Local services timed out stopping " + command);
+            await setTimeout(100);
+        }
+    } catch (error) {
+        if (
+            !(
+                error instanceof Error &&
+                "code" in error &&
+                (error.code === "ESRCH" || error.code === "ENOENT")
+            )
+        )
+            throw error;
+    }
+    await rm(path, { force: true });
 }
 
 /** Called under the machine services flock. The data directory is private to this OS user. */

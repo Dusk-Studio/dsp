@@ -1,5 +1,11 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempDisposableSync,
+    readFileSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,24 +93,64 @@ it.skipIf(!local || !systemd)(
     },
 );
 
-it.skipIf(!local)("starts directly without a user systemd bus", async () => {
-    using cache = mkdtempDisposableSync(join(tmpdir(), "dsp-fallback-"));
+it.skipIf(!local)(
+    "stops idle daemons and clears stale PIDs without a user systemd bus",
+    async () => {
+        using cache = mkdtempDisposableSync(join(tmpdir(), "dsp-fallback-"));
+        const directory = join(cache.path, "dsp-dev", "services");
+        const env = {
+            ...process.env,
+            XDG_CACHE_HOME: cache.path,
+            XDG_RUNTIME_DIR: cache.path,
+            DBUS_SESSION_BUS_ADDRESS: "unix:path=" + join(cache.path, "missing"),
+        };
+        const options = { env, stdio: "ignore" } as const;
+        const stop = [process.execPath, cli, "stop-services"];
+        const files = [
+            join(directory, "postgres/postmaster.pid"),
+            join(directory, "valkey.pid"),
+        ];
+        try {
+            execFileSync(process.execPath, [cli, "services"], options);
+            const records = files.map((file) => readFileSync(file, "utf8"));
+            execFileSync(
+                "flock",
+                [join(cache.path, "dsp-dev/lanes/starting.lock"), ...stop],
+                options,
+            );
+            await probe(directory);
+
+            execFileSync(process.execPath, [cli, "stop-services"], options);
+            for (const record of records) {
+                const pid = Number(record.split("\n")[0]);
+                expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+            }
+            for (const file of files) expect(existsSync(file)).toBe(false);
+
+            for (const [index, file] of files.entries())
+                writeFileSync(file, records[index] ?? "");
+            execFileSync(process.execPath, [cli, "stop-services"], options);
+            for (const file of files) expect(existsSync(file)).toBe(false);
+            execFileSync(process.execPath, [cli, "services"], options);
+            await probe(directory);
+        } finally {
+            execFileSync(process.execPath, [cli, "stop-services"], options);
+        }
+    },
+);
+
+it("refuses a Valkey PID reused by another process in the same directory", () => {
+    using cache = mkdtempDisposableSync(join(tmpdir(), "dsp-stale-"));
     const directory = join(cache.path, "dsp-dev", "services");
-    const env = {
-        ...process.env,
-        XDG_CACHE_HOME: cache.path,
-        XDG_RUNTIME_DIR: cache.path,
-        DBUS_SESSION_BUS_ADDRESS: "unix:path=" + join(cache.path, "missing"),
-    };
-    try {
-        execFileSync(process.execPath, [cli, "services"], {
-            env,
-            stdio: "ignore",
-        });
-        await probe(directory);
-    } finally {
-        spawnSync("pg_ctl", ["-D", join(directory, "postgres"), "-w", "stop"]);
-        const pid = Number(readFileSync(join(directory, "valkey.pid"), "utf8"));
-        if (pid > 1) process.kill(pid, "SIGTERM");
-    }
+    mkdirSync(directory, { recursive: true });
+    using child = spawn("sleep", ["30"], { cwd: directory });
+    if (!child.pid) throw new Error("Could not start sleep");
+    writeFileSync(join(directory, "valkey.pid"), String(child.pid));
+    const result = spawnSync(process.execPath, [cli, "stop-services"], {
+        env: { ...process.env, XDG_CACHE_HOME: cache.path },
+        encoding: "utf8",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("refused an unrelated PID");
+    expect(process.kill(child.pid, 0)).toBe(true);
 });
