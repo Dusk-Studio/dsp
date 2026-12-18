@@ -76,9 +76,11 @@ never inherit the locks. Both slots free when the command exits or the wrapper d
 
 ## CI checks
 
+Shared CI checks PR titles, bodies and commit messages for local paths before docs-only selection. Include `edited` in product callers so title and body edits rerun the check.
+
 CI scope comes from changed paths. `scripts/ci.mjs` runs affected test packages, and Markdown-only changes skip installation and checks. Risk labels never select a CI lane.
 
-Use the primary `ci.yml` workflow on `[opened, synchronize, reopened, ready_for_review]` and pushes to integration branches. DSP calls its reusable workflow from the same commit; product callers pin it to the DSP submodule commit. Fork PRs never receive Turbo cache credentials.
+Use the primary `ci.yml` workflow on `[opened, synchronize, reopened, ready_for_review, edited]` and pushes to integration branches. DSP calls its reusable workflow from the same commit; product callers pin it to the DSP submodule commit. Fork PRs never receive Turbo cache credentials.
 
 Tool repos set `tool-mode: true` and supply `pnpm ci:gate` and `pnpm ci:db`. Tool mode runs one gate job and Mimir submission. Product mode has gate, DB, browser and unit shards (running in parallel with gate even when `unit-shards` is 1). Preserve the shard and cache contracts when changing their selection.
 

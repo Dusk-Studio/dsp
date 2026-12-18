@@ -1862,3 +1862,85 @@ with zipfile.ZipFile(archive, "w") as zf:
         }
     }
 });
+
+await test("prepare rejects local paths in PR text and commits without echoing them", async () => {
+    const prepare = browserBuildWorkflow().job("tree-proof");
+    const script = prepare.match(
+        /- name: Check PR and commit text for local paths\n[^]*?script: \|\n((?:^ {22}.*\n)+)/mu,
+    )?.[1];
+    assert.ok(script);
+    const rule = await import("../packages/sindri/local-path.ts");
+    const leak = [
+        "/home",
+        "example",
+        "remnants",
+        "code",
+        "primary",
+        "mimir",
+        "docs",
+        "ops-triage.md",
+    ].join("/");
+    const relative = "voodoo docs/ops-triage.md";
+    for (const [title, body, message, blocked] of [
+        [leak, null, relative, true],
+        [relative, `See [docs](${leak})`, relative, true],
+        [relative, relative, leak, true],
+        [relative, relative, relative, false],
+    ]) {
+        const errors = [];
+        await runInNewContext(`(async () => { ${script} })()`, {
+            require: (path) => {
+                assert.equal(path, "./dsp/packages/sindri/local-path.ts");
+                return rule;
+            },
+            context: {
+                payload: {
+                    pull_request: {
+                        title,
+                        body,
+                        base: { sha: "base" },
+                        head: { sha: "head" },
+                    },
+                },
+            },
+            github: {
+                rest: {
+                    repos: {
+                        async compareCommitsWithBasehead({
+                            basehead,
+                            page,
+                            per_page,
+                        }) {
+                            assert.equal(basehead, "base...head");
+                            const commits = Array.from(
+                                { length: 251 },
+                                (_, index) => ({
+                                    sha: String(index),
+                                    commit: {
+                                        message:
+                                            index === 250 ? message : relative,
+                                    },
+                                }),
+                            );
+                            return {
+                                data: {
+                                    total_commits: commits.length,
+                                    commits: commits.slice(
+                                        (page - 1) * per_page,
+                                        page * per_page,
+                                    ),
+                                },
+                            };
+                        },
+                    },
+                },
+            },
+            core: { setFailed: (error) => errors.push(error) },
+        });
+        assert.equal(errors.length, blocked ? 1 : 0);
+        if (blocked) {
+            assert.match(errors[0], /repo-relative/u);
+            assert.ok(!errors[0].includes(leak));
+        }
+    }
+});

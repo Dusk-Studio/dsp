@@ -100,7 +100,9 @@ registerHooks({
             const log = join(root, ".git", "quality.log");
             const fd = openSync(log, "w");
             const args =
-                flags[0] === "owner-cycles" ? flags : ["quality", ...flags];
+                flags[0] === "owner-cycles" || flags[0] === "commit-msg"
+                    ? flags
+                    : ["quality", ...flags];
             try {
                 const result = spawnSync("bun", [cli, ...args], {
                     cwd: root,
@@ -439,7 +441,7 @@ test("attributes stale exceptions without graph checks or a working same-name co
                 finishedAt: expect.any(String),
             }),
         ]),
-        checks: ["oxfmt", "oxlint", "knip", "oxlint"],
+        checks: ["oxfmt", "oxlint", "knip", "sindri", "oxlint"],
     });
 });
 
@@ -829,4 +831,76 @@ test.each([
             }),
         ]),
     );
+});
+
+const checkout = ["/home", "example", "remnants", "code", "primary"].join("/");
+
+test("checks only added lines and reads the index even after unstaged edits", () => {
+    const old = `See ${checkout}/mimir/docs/ops-triage.md\n`;
+    const repo = fixture({}, { "notes.txt": old });
+    repo.write(
+        "notes.txt",
+        old + `--out ${checkout}/atrium/docs/09-development.md\n`,
+    );
+    repo.git("add", "notes.txt");
+    repo.write("notes.txt", old + "--out docs/09-development.md\n");
+    const staged = repo.run("--staged");
+    expect(staged.code, staged.output).toBe(1);
+    expect(staged.output).toContain("notes.txt:2 [sindri/local-path]");
+    expect(staged.output).not.toContain(checkout);
+    repo.git("add", "notes.txt");
+    const fixed = repo.run("--staged");
+    expect(fixed.code, fixed.output).toBe(0);
+});
+
+test("checks branch additions and untracked files with exact config exceptions", () => {
+    const repo = fixture(
+        { quality: { localPathExceptions: ["fixture.txt"] } },
+        { ".prettierignore": "**/*\n" },
+    );
+    const leak = `${checkout}/tessera/docs/11-deployment.md\n`;
+    repo.write("fixture.txt", leak);
+    repo.write("new.txt", leak);
+    const full = repo.run();
+    expect(full.code, full.output).toBe(1);
+    expect(full.output).toContain("new.txt:1 [sindri/local-path]");
+    expect(full.output).not.toContain("fixture.txt:");
+    repo.git("add", ".");
+    repo.git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "docs",
+    );
+    expect(repo.run("--changed", "--base", "HEAD^").output).toContain(
+        "new.txt:1 [sindri/local-path]",
+    );
+    repo.write("new.txt", "docs/11-deployment.md\n");
+    const fixed = repo.run();
+    expect(fixed.code, fixed.output).toBe(0);
+});
+
+test("commit-msg blocks local checkouts but allows portable examples", () => {
+    const repo = fixture({}, {});
+    const message = ".git/COMMIT_EDITMSG";
+    for (const path of [
+        checkout,
+        ["/Users", "example", "work"].join("/"),
+        ["~", "remnants", "code", "mimir"].join("/"),
+    ]) {
+        repo.write(message, `docs: fix links\n\nSee [docs](${path}/docs/x.md)\n`);
+        const bad = repo.run("commit-msg", message);
+        expect(bad.code, bad.output).toBe(1);
+        expect(bad.output).toContain("repo-relative");
+        expect(bad.output).not.toContain(path);
+    }
+    repo.write(
+        message,
+        "unctower ddfile voodoo Voyager docs/x.md packages/sindri/cli.ts\n/home/<user>/repo ~/.cache/tool https://example.com/home/a/b src/home/a/b\n",
+    );
+    const fixed = repo.run("commit-msg", message);
+    expect(fixed.code, fixed.output).toBe(0);
 });
