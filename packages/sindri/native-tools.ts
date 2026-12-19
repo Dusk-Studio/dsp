@@ -22,7 +22,10 @@ const runTool = Effect.fnUntraced(function* (
         try: () => fileURLToPath(scripts[tool]()),
         catch: (cause) => new Error(`Cannot locate ${tool}`, { cause }),
     });
-    return yield* runCommand("node", [script, ...args], { cwd: root, env });
+    return yield* runCommand(process.execPath, [script, ...args], {
+        cwd: root,
+        env,
+    });
 });
 
 function reportFailure(result: CommandResult, problem = "") {

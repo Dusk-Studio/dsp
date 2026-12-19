@@ -1,8 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { existsSync, globSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 
 type Workspace = { name: string; path: string };
+type PackageManager = "bun" | "pnpm";
+type PackageManifest = {
+    name?: unknown;
+    workspaces?: unknown;
+    dependencies?: unknown;
+    devDependencies?: unknown;
+    peerDependencies?: unknown;
+    optionalDependencies?: unknown;
+};
 
 export type ChangedPlan =
     | { full: true }
@@ -49,7 +58,7 @@ function workspaceInput(file: string) {
         /^(?:apps|packages|scripts|tests|tooling|patches|\.github\/(?:actions|workflows)|\.githooks)\//.test(
             file,
         ) ||
-        /^(?:package\.json|pnpm-(?:lock|workspace)\.yaml|\.npmrc|\.gitmodules|\.pnpmfile\.cjs|turbo\.jsonc?|tsconfig(?:\.[^/]+)?\.json|knip\.jsonc?|\.ox(?:lint|fmt)rc\.json|bunfig\.toml)$/.test(
+        /^(?:package\.json|pnpm-(?:lock|workspace)\.yaml|bun\.lock|\.npmrc|\.gitmodules|\.pnpmfile\.cjs|turbo\.jsonc?|tsconfig(?:\.[^/]+)?\.json|knip\.jsonc?|\.ox(?:lint|fmt)rc\.json|bunfig\.toml)$/.test(
             file,
         ) ||
         /^(?:[^/]+\.config|playwright(?:\.[^/]+)?)\.[cm]?[jt]s$/.test(file)
@@ -62,10 +71,139 @@ function sharedInput(file: string) {
         /\/(?:test-support|testkit|__fixtures__|fixtures)\//.test(file) ||
         (/\/(?:tests?|__tests__)\//.test(file) &&
             !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file)) ||
-        /(?:^|[./-])(?:runtime|composition|harness|testing|setup|config|tsconfig|vitest|vite|turbo|pnpm-lock)(?:[./-]|$)/.test(
+        /(?:^|[./-])(?:runtime|composition|harness|testing|setup|config|tsconfig|vitest|vite|turbo|pnpm-lock|bun\.lock)(?:[./-]|$)/.test(
             file,
         )
     );
+}
+
+function detectPackageManager(cwd = process.cwd()): PackageManager {
+    if (
+        existsSync(join(cwd, "pnpm-workspace.yaml")) ||
+        existsSync(join(cwd, "pnpm-lock.yaml"))
+    )
+        return "pnpm";
+    if (existsSync(join(cwd, "bun.lock"))) return "bun";
+    try {
+        const pkg: { packageManager?: unknown } = JSON.parse(
+            readFileSync(join(cwd, "package.json"), "utf8"),
+        );
+        if (
+            typeof pkg.packageManager === "string" &&
+            pkg.packageManager.startsWith("bun@")
+        )
+            return "bun";
+    } catch {
+        // Fall back to pnpm when package.json is missing or unreadable.
+    }
+    return "pnpm";
+}
+
+function workspacePatterns(workspaces: unknown): string[] {
+    const list = Array.isArray(workspaces)
+        ? workspaces
+        : typeof workspaces === "object" &&
+            workspaces !== null &&
+            "packages" in workspaces &&
+            Array.isArray(workspaces.packages)
+          ? workspaces.packages
+          : null;
+    if (!list) return [];
+    return list.filter((entry): entry is string => typeof entry === "string");
+}
+
+function dependencyNames(pkg: PackageManifest): string[] {
+    const names: string[] = [];
+    for (const field of [
+        pkg.dependencies,
+        pkg.devDependencies,
+        pkg.peerDependencies,
+        pkg.optionalDependencies,
+    ]) {
+        if (typeof field === "object" && field !== null)
+            names.push(...Object.keys(field));
+    }
+    return names;
+}
+
+function resolveBunWorkspaces(
+    roots: Set<string>,
+    cwd = process.cwd(),
+): Workspace[] {
+    const rootPkg: PackageManifest = JSON.parse(
+        readFileSync(join(cwd, "package.json"), "utf8"),
+    );
+    const dirs = new Set<string>();
+    for (const raw of workspacePatterns(rootPkg.workspaces)) {
+        const negated = raw.startsWith("!");
+        const pattern = (negated ? raw.slice(1) : raw)
+            .replace(/^\.\//, "")
+            .replace(/\/+$/, "");
+        if (!pattern) continue;
+        for (const match of globSync(pattern, { cwd })) {
+            const normalized = match
+                .replace(/\\/g, "/")
+                .replace(/^\.\//, "")
+                .replace(/\/+$/, "");
+            if (
+                !normalized ||
+                normalized === "." ||
+                /(?:^|\/)(?:node_modules|\.git)(?:\/|$)/.test(normalized)
+            )
+                continue;
+            if (negated) dirs.delete(normalized);
+            else dirs.add(normalized);
+        }
+    }
+
+    const byPath = new Map<string, Workspace>();
+    const dependents = new Map<string, Set<string>>();
+    const addDependent = (dep: string, consumerPath: string) => {
+        let consumers = dependents.get(dep);
+        if (!consumers) {
+            consumers = new Set<string>();
+            dependents.set(dep, consumers);
+        }
+        consumers.add(consumerPath);
+    };
+
+    const rootName = typeof rootPkg.name === "string" ? rootPkg.name : "";
+    byPath.set("", { name: rootName, path: "" });
+    for (const dep of dependencyNames(rootPkg)) addDependent(dep, "");
+
+    for (const dir of dirs) {
+        const manifestPath = join(cwd, dir, "package.json");
+        if (!existsSync(manifestPath)) continue;
+        const pkg: PackageManifest = JSON.parse(
+            readFileSync(manifestPath, "utf8"),
+        );
+        if (typeof pkg.name !== "string" || !pkg.name)
+            throw new Error(`Missing package name in ${dir}/package.json`);
+        byPath.set(dir, { name: pkg.name, path: dir });
+        for (const dep of dependencyNames(pkg)) addDependent(dep, dir);
+    }
+
+    const visited = new Set<string>();
+    const queue: string[] = [];
+    for (const root of roots) {
+        if (byPath.has(root) && !visited.has(root)) {
+            visited.add(root);
+            queue.push(root);
+        }
+    }
+    for (let i = 0; i < queue.length; i++) {
+        const currentPath = queue[i]!;
+        if (!currentPath) continue;
+        const current = byPath.get(currentPath);
+        if (!current) continue;
+        for (const consumer of dependents.get(current.name) ?? []) {
+            if (!visited.has(consumer)) {
+                visited.add(consumer);
+                queue.push(consumer);
+            }
+        }
+    }
+    return [...visited].map((path) => byPath.get(path)!);
 }
 
 // Keep the planner dependency-free so CI can import the source before install.
@@ -126,23 +264,27 @@ export function changedPlan(policy: Policy = {}): ChangedPlan {
     let workspaces: Workspace[] = [];
     if (roots.size) {
         try {
-            // pnpm stops at the workspace root instead of expanding back into every package.
-            const listed: Workspace[] = JSON.parse(
-                output(
-                    "pnpm",
-                    ...Array.from(
-                        roots,
-                        (root) => "--filter=...{./" + root + "}",
+            if (detectPackageManager() === "bun") {
+                workspaces = resolveBunWorkspaces(roots);
+            } else {
+                // pnpm stops at the workspace root instead of expanding back into every package.
+                const listed: Workspace[] = JSON.parse(
+                    output(
+                        "pnpm",
+                        ...Array.from(
+                            roots,
+                            (root) => "--filter=...{./" + root + "}",
+                        ),
+                        "list",
+                        "--depth=-1",
+                        "--json",
                     ),
-                    "list",
-                    "--depth=-1",
-                    "--json",
-                ),
-            );
-            workspaces = listed.map(({ name, path }) => ({
-                name,
-                path: relative(process.cwd(), path),
-            }));
+                );
+                workspaces = listed.map(({ name, path }) => ({
+                    name,
+                    path: relative(process.cwd(), path),
+                }));
+            }
             if (
                 ![...roots].every((root) =>
                     workspaces.some((pkg) => pkg.path === root),
@@ -169,8 +311,16 @@ export function changedPlan(policy: Policy = {}): ChangedPlan {
     };
 }
 
-function run(...args: string[]) {
-    execFileSync("pnpm", args, { stdio: "inherit" });
+function runScript(pm: PackageManager, script: string, ...args: string[]) {
+    if (pm === "bun")
+        execFileSync("bun", ["run", script, ...args], { stdio: "inherit" });
+    else execFileSync("pnpm", [script, ...args], { stdio: "inherit" });
+}
+
+function runBin(pm: PackageManager, bin: string, ...args: string[]) {
+    if (pm === "bun")
+        execFileSync("bun", ["x", bin, ...args], { stdio: "inherit" });
+    else execFileSync("pnpm", ["exec", bin, ...args], { stdio: "inherit" });
 }
 
 type Options = Policy & {
@@ -184,12 +334,13 @@ export function checkChanged(options: Options = {}, plan = changedPlan(options))
         console.log("No affected packages.");
         return;
     }
+    const pm = detectPackageManager();
     if (options.checks) options.checks(plan);
-    else if (plan.full) run("quality");
+    else if (plan.full) runScript(pm, "quality");
     else {
         const paths = plan.packages.map((pkg) => pkg.path);
-        run(
-            "exec",
+        runBin(
+            pm,
             "turbo",
             "run",
             "check",
@@ -197,16 +348,17 @@ export function checkChanged(options: Options = {}, plan = changedPlan(options))
             ...plan.packages.map((pkg) => "--filter=" + pkg.name),
         );
         if (plan.root) {
-            run("exec", "tsc", "--noEmit");
+            runBin(pm, "tsc", "--noEmit");
             paths.push("scripts");
         }
-        run("lint", ...paths);
-        run("exec", "oxfmt", "--check", ...paths);
+        runScript(pm, "lint", ...paths);
+        runBin(pm, "oxfmt", "--check", ...paths);
     }
     if (plan.full || (options.units === "turbo" && plan.root))
-        return run("test:unit");
+        return runScript(pm, "test:unit");
     if (options.units !== "turbo") {
-        return run(
+        return runScript(
+            pm,
             "test:unit",
             ...plan.packages.map((pkg) => pkg.path + "/"),
             ...(plan.root ? ["scripts/"] : []),
@@ -222,8 +374,8 @@ export function checkChanged(options: Options = {}, plan = changedPlan(options))
     }
     for (const group of [changed, intact]) {
         if (group.length)
-            run(
-                "exec",
+            runBin(
+                pm,
                 "turbo",
                 "run",
                 "test:unit",
