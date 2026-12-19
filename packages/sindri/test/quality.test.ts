@@ -1,16 +1,18 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
     closeSync,
     mkdtempSync,
     mkdirSync,
     openSync,
     readFileSync,
+    realpathSync,
     rmSync,
+    symlinkSync,
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, expect, test } from "vitest";
 
@@ -77,23 +79,24 @@ if (process.argv[1]?.endsWith("/oxlint/bin/oxlint")) {
 }
 `,
             );
-            env.NODE_OPTIONS = `--import=${pathToFileURL(join(root, ".git/oxlint-report.mjs")).href}`;
+            write("bunfig.toml", 'preload = ["./.git/oxlint-report.mjs"]\n');
+            write(".git/info/exclude", "bunfig.toml\n");
         },
         knipSeam(source: string) {
             write(
                 ".git/knip-seam.mjs",
-                `import { registerHooks } from "node:module";
-registerHooks({
-    load(url, context, nextLoad) {
-        if (url.endsWith("/knip/dist/plugins.js")) {
+                `Bun.plugin({
+    name: "knip-seam",
+    setup(build) {
+        build.onLoad({ filter: /\\/knip\\/dist\\/plugins\\.js$/ }, () => {
             ${source}
-        }
-        return nextLoad(url, context);
+        });
     },
 });
 `,
             );
-            env.NODE_OPTIONS = `--import=${pathToFileURL(join(root, ".git/knip-seam.mjs")).href}`;
+            write("bunfig.toml", 'preload = ["./.git/knip-seam.mjs"]\n');
+            write(".git/info/exclude", "bunfig.toml\n");
         },
         read: (file: string) => readFileSync(join(root, file), "utf8"),
         run(...flags: string[]) {
@@ -518,10 +521,14 @@ test("reports a command that cannot start or dies by signal as a tool failure", 
                     {
                         name: "signal",
                         command: [
-                            "node",
+                            process.execPath,
                             "-e",
                             "process.kill(process.pid, 'SIGTERM')",
                         ],
+                    },
+                    {
+                        name: "exit1",
+                        command: [process.execPath, "-e", "process.exit(1)"],
                     },
                 ],
             },
@@ -534,6 +541,8 @@ test("reports a command that cannot start or dies by signal as a tool failure", 
         "Tool failure [missing] Cannot start sindri-test-unavailable-executable",
     );
     expect(failure.output).toContain("Tool failure [signal]");
+    expect(failure.output).toContain("[exit1/exit] Exited with code 1");
+    expect(failure.output).not.toContain("Tool failure [exit1]");
 });
 
 test("writes parsed command failures to JSON while printing human output", () => {
@@ -777,7 +786,7 @@ test.each([
 );
 
 test.each([
-    'return { format: "module", source: "export {};", shortCircuit: true };',
+    'return { contents: "export {};", loader: "js" };',
     'throw new Error("Module moved");',
 ])("fails loudly when Knip's wrapper parser seam disappears: %s", (source) => {
     const repo = fixture({}, { "index.ts": "export {};\n" });
@@ -826,6 +835,88 @@ test.each([
                 tool: "oxlint",
                 severity,
                 rule: "dusk/no-global-process-runtime",
+            }),
+        ]),
+    );
+});
+
+function bunOnlyBinDir() {
+    const dir = mkdtempSync(join(tmpdir(), "sindri-bun-path-"));
+    roots.push(dir);
+    for (const tool of [
+        "bun",
+        "git",
+        "env",
+        "sh",
+        "bash",
+        "flock",
+        "mkdir",
+        "rm",
+        "cat",
+        "mkfifo",
+        "tr",
+        "head",
+        "cut",
+        "wc",
+        "sed",
+        "grep",
+    ]) {
+        try {
+            const target = realpathSync(
+                execFileSync("which", [tool], { encoding: "utf8" }).trim(),
+            );
+            symlinkSync(target, join(dir, tool));
+        } catch {
+            // Optional POSIX utility absent in this environment.
+        }
+    }
+    return dir;
+}
+
+test("runs sindri quality under Bun without node or pnpm on PATH", () => {
+    const repo = fixture(
+        {},
+        {
+            ".prettierignore":
+                "knip.json\npackage.json\nsindri.config.ts\n.oxfmtrc.json\n.oxlintrc.json\n",
+            ".oxfmtrc.json": '{ "printWidth": 320 }\n',
+            ".oxlintrc.json": '{ "rules": { "eslint/no-debugger": "error" } }\n',
+            "clean.ts": "export const ok = 1;\n",
+        },
+    );
+    repo.env.PATH = bunOnlyBinDir();
+    expect(spawnSync("node", ["-v"], { env: repo.env }).error).toMatchObject({
+        code: "ENOENT",
+    });
+    expect(spawnSync("pnpm", ["-v"], { env: repo.env }).error).toMatchObject({
+        code: "ENOENT",
+    });
+
+    const clean = repo.run("--json");
+    expect(clean.code, clean.output).toBe(0);
+    expect(JSON.parse(clean.output)).toMatchObject({
+        diagnostics: [],
+        commandViolations: [],
+        toolFailures: [],
+        checks: ["oxfmt", "oxlint", "knip"],
+    });
+
+    repo.write(
+        "clean.ts",
+        'import "missing-bun-pkg";\ndebugger;\nconst  _bad=1;\n',
+    );
+    const failed = repo.run("--json");
+    expect(failed.code, failed.output).toBe(1);
+    const report = JSON.parse(failed.output);
+    expect(report.toolFailures).toEqual([]);
+    expect(report.diagnostics).toEqual(
+        expect.arrayContaining([
+            expect.objectContaining({ tool: "oxfmt", file: "clean.ts" }),
+            expect.objectContaining({ tool: "oxlint", file: "clean.ts" }),
+            expect.objectContaining({
+                tool: "knip",
+                rule: "unlisted",
+                file: "clean.ts",
             }),
         ]),
     );

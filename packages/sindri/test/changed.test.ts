@@ -1,5 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+    chmodSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    realpathSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -333,3 +342,315 @@ test("Turbo includes root tests when the root depends on a changed package", () 
     expect(result.status).not.toBe(0);
     expect(result.stdout + result.stderr).toContain("root consumer failure");
 }, 15000);
+
+function bunOnlyBinDir() {
+    const dir = mkdtempSync(join(tmpdir(), "dsp-changed-bun-path-"));
+    roots.push(dir);
+    for (const tool of [
+        "bun",
+        "git",
+        "env",
+        "sh",
+        "bash",
+        "flock",
+        "mkdir",
+        "rm",
+        "cat",
+        "mkfifo",
+        "tr",
+        "head",
+        "cut",
+        "wc",
+        "sed",
+        "grep",
+    ]) {
+        try {
+            const target = realpathSync(
+                execFileSync("which", [tool], { encoding: "utf8" }).trim(),
+            );
+            symlinkSync(target, join(dir, tool));
+        } catch {
+            // Optional POSIX utility absent in this environment.
+        }
+    }
+    return dir;
+}
+
+function bunFixture(
+    options: {
+        workspaces?: string[] | { packages: string[] } | null;
+        rootDeps?: Record<string, string>;
+        failCheck?: boolean;
+        lockfile?: boolean;
+    } = {},
+) {
+    const {
+        workspaces = ["packages/*", "apps/*"],
+        rootDeps = {},
+        failCheck = false,
+        lockfile = true,
+    } = options;
+    const cwd = mkdtempSync(join(tmpdir(), "dsp-changed-bun-"));
+    roots.push(cwd);
+    const binDir = bunOnlyBinDir();
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        PATH: binDir,
+    };
+    for (const key of [
+        "TURBO_ROOT_TURBO_JSON",
+        "TURBO_TOKEN",
+        "TURBO_TEAM",
+        "TURBO_API",
+        "TURBO_REMOTE_CACHE_SIGNATURE_KEY",
+        "GITHUB_EVENT_NAME",
+        "GITHUB_EVENT_PATH",
+        "CI_TREE_PROOF",
+        "VITEST",
+        "VITEST_POOL_ID",
+        "VITEST_WORKER_ID",
+    ])
+        delete env[key];
+    function write(file: string, value = "") {
+        const path = join(cwd, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, value);
+    }
+    function writeBin(name: string, body: string) {
+        const path = join(cwd, "node_modules/.bin", name);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, `#!/usr/bin/env sh\n${body}\n`);
+        chmodSync(path, 0o755);
+    }
+    function git(...args: string[]) {
+        return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    }
+    const logFile = join(cwd, ".git/cmd.log");
+    write(".git/log.sh", `printf '%s\\n' "$*" >> "${logFile}"\n`);
+    write(".gitignore", "node_modules/\n.turbo/\n");
+    if (lockfile)
+        write(
+            "bun.lock",
+            '{"lockfileVersion":1,"workspaces":{"":{}},"packages":{}}\n',
+        );
+    const rootPkg: Record<string, unknown> = {
+        name: "root",
+        packageManager: "bun@1.3.14",
+        dependencies: rootDeps,
+        scripts: {
+            quality: `sh .git/log.sh script:quality${failCheck ? " && exit 1" : ""}`,
+            lint: "sh .git/log.sh script:lint",
+            "test:unit": "sh .git/log.sh script:test:unit",
+        },
+    };
+    if (workspaces !== null) rootPkg.workspaces = workspaces;
+    write("package.json", JSON.stringify(rootPkg, null, 2) + "\n");
+    write("packages/c/package.json", JSON.stringify({ name: "pkg-c" }) + "\n");
+    write(
+        "packages/b/package.json",
+        JSON.stringify({
+            name: "pkg-b",
+            dependencies: { "pkg-c": "workspace:*" },
+        }) + "\n",
+    );
+    write(
+        "apps/a/package.json",
+        JSON.stringify({
+            name: "app-a",
+            devDependencies: { "pkg-b": "workspace:*" },
+        }) + "\n",
+    );
+    write(
+        "apps/other/package.json",
+        JSON.stringify({ name: "app-other" }) + "\n",
+    );
+    write("packages/c/index.ts", "export const c = 1;\n");
+    write("packages/b/index.ts", "export const b = 1;\n");
+    write("apps/a/index.ts", "export const a = 1;\n");
+    write("apps/other/index.ts", "export const other = 1;\n");
+    writeBin(
+        "turbo",
+        `printf '%s\\n' "bin:turbo $*" >> "${logFile}"${failCheck ? "\nexit 1" : ""}`,
+    );
+    writeBin("tsc", `printf '%s\\n' "bin:tsc $*" >> "${logFile}"`);
+    writeBin("oxfmt", `printf '%s\\n' "bin:oxfmt $*" >> "${logFile}"`);
+    git("init", "-q");
+    git("add", ".");
+    git(
+        "-c",
+        "user.name=Tester",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "base",
+    );
+    const base = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/main", base);
+
+    function plan(
+        extra: NodeJS.ProcessEnv = {},
+        runtime: "bun" | "node" = "bun",
+    ): ChangedPlan {
+        const execPath =
+            runtime === "bun" ? join(binDir, "bun") : process.execPath;
+        const args =
+            runtime === "bun"
+                ? [
+                      "-e",
+                      'import {changedPlan} from "' +
+                          moduleUrl +
+                          '"; console.log(JSON.stringify(changedPlan()))',
+                  ]
+                : [
+                      "--input-type=module",
+                      "-e",
+                      'import {changedPlan} from "' +
+                          moduleUrl +
+                          '"; console.log(JSON.stringify(changedPlan()))',
+                  ];
+        return JSON.parse(
+            execFileSync(execPath, args, {
+                cwd,
+                env: { ...env, ...extra },
+                encoding: "utf8",
+            }),
+        );
+    }
+    function run(extra: NodeJS.ProcessEnv = {}, ...args: string[]) {
+        rmSync(logFile, { force: true });
+        const result = spawnSync(join(binDir, "bun"), [cli, ...args], {
+            cwd,
+            env: { ...env, ...extra },
+            encoding: "utf8",
+        });
+        const commands = (() => {
+            try {
+                return readFileSync(logFile, "utf8")
+                    .trim()
+                    .split("\n")
+                    .filter(Boolean)
+                    .map((line) => line.trim());
+            } catch {
+                return [];
+            }
+        })();
+        return {
+            status: result.status,
+            output: result.stdout + result.stderr,
+            commands,
+        };
+    }
+    return { write, git, plan, run, base, cwd, env };
+}
+
+test.each([
+    ["array", ["packages/*", "apps/*"]],
+    ["object", { packages: ["packages/*", "apps/*"] }],
+])(
+    "Bun mode discovers transitive dependents (%s workspaces) without pnpm on PATH",
+    (_kind, workspaces) => {
+        const repo = bunFixture({ workspaces });
+        expect(spawnSync("pnpm", ["-v"], { env: repo.env }).error).toMatchObject({
+            code: "ENOENT",
+        });
+        repo.write("packages/c/index.ts", "export const c = 2;\n");
+
+        for (const runtime of ["bun", "node"] as const) {
+            const p = repo.plan({}, runtime);
+            expect(p).toMatchObject({
+                full: false,
+                base: repo.base,
+                root: false,
+                files: ["packages/c/index.ts"],
+                vitest: ["--changed", repo.base, "--passWithNoTests"],
+            });
+            if (!p.full) {
+                expect(p.packages).toHaveLength(3);
+                expect(p.packages).toEqual(
+                    expect.arrayContaining([
+                        { name: "pkg-c", path: "packages/c" },
+                        { name: "pkg-b", path: "packages/b" },
+                        { name: "app-a", path: "apps/a" },
+                    ]),
+                );
+            }
+        }
+    },
+);
+
+test("Bun mode sets root: true when root depends on a changed workspace without expanding unrelated packages", () => {
+    const repo = bunFixture({ rootDeps: { "pkg-b": "workspace:*" } });
+    repo.write("packages/c/index.ts", "export const c = 2;\n");
+    const p = repo.plan();
+    expect(p).toMatchObject({ full: false, root: true });
+    if (!p.full) {
+        expect(p.packages.map((pkg) => pkg.name).sort()).toEqual([
+            "app-a",
+            "pkg-b",
+            "pkg-c",
+        ]);
+    }
+});
+
+test("Bun mode triggers full fallback on bun.lock or missing workspaces config", () => {
+    const withLock = bunFixture();
+    withLock.write("bun.lock", '{"lockfileVersion":1,"workspaces":{}}\n');
+    expect(withLock.plan()).toEqual({ full: true });
+
+    const missingWorkspaces = bunFixture({ workspaces: null });
+    missingWorkspaces.write("packages/c/index.ts", "export const c = 2;\n");
+    expect(missingWorkspaces.plan()).toEqual({ full: true });
+});
+
+test("Bun mode executes selected checks and unit tests (root and turbo) without pnpm on PATH", () => {
+    const repo = bunFixture({ rootDeps: { "pkg-b": "workspace:*" } });
+    repo.write("packages/c/index.ts", "export const c = 2;\n");
+
+    const rootRun = repo.run();
+    expect(rootRun.status, rootRun.output).toBe(0);
+    expect(rootRun.commands).toEqual([
+        "bin:turbo run check --only --filter=pkg-c --filter=pkg-b --filter=app-a",
+        "bin:tsc --noEmit",
+        "script:lint packages/c packages/b apps/a scripts",
+        "bin:oxfmt --check packages/c packages/b apps/a scripts",
+        `script:test:unit packages/c/ packages/b/ apps/a/ scripts/ --changed ${repo.base} --passWithNoTests`,
+    ]);
+
+    const turboRootRun = repo.run({}, "--turbo");
+    expect(turboRootRun.status, turboRootRun.output).toBe(0);
+    expect(turboRootRun.commands).toEqual([
+        "bin:turbo run check --only --filter=pkg-c --filter=pkg-b --filter=app-a",
+        "bin:tsc --noEmit",
+        "script:lint packages/c packages/b apps/a scripts",
+        "bin:oxfmt --check packages/c packages/b apps/a scripts",
+        "script:test:unit",
+    ]);
+
+    const nonRoot = bunFixture();
+    nonRoot.write("packages/c/index.ts", "export const c = 2;\n");
+    const turboScoped = nonRoot.run({}, "--turbo");
+    expect(turboScoped.status, turboScoped.output).toBe(0);
+    expect(turboScoped.commands).toEqual([
+        "bin:turbo run check --only --filter=pkg-c --filter=pkg-b --filter=app-a",
+        "script:lint packages/c packages/b apps/a",
+        "bin:oxfmt --check packages/c packages/b apps/a",
+        `bin:turbo run test:unit --concurrency=1 --filter=pkg-c --filter=pkg-b --filter=app-a -- --changed ${nonRoot.base} --passWithNoTests`,
+    ]);
+});
+
+test("Bun mode propagates check failures and runs full fallback commands on root edits", () => {
+    const failing = bunFixture({ failCheck: true });
+    failing.write("packages/c/index.ts", "export const c = 2;\n");
+    const failed = failing.run();
+    expect(failed.status).not.toBe(0);
+    expect(failed.commands).toEqual([
+        "bin:turbo run check --only --filter=pkg-c --filter=pkg-b --filter=app-a",
+    ]);
+
+    const fullFallback = bunFixture();
+    fullFallback.write("bun.lock", '{"lockfileVersion":1,"workspaces":{}}\n');
+    const full = fullFallback.run();
+    expect(full.status, full.output).toBe(0);
+    expect(full.commands).toEqual(["script:quality", "script:test:unit"]);
+});

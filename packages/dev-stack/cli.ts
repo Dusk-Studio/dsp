@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { spawn, spawnSync } from "node:child_process";
 import { chmod, mkdir, open, readdir, realpath } from "node:fs/promises";
 import { connect } from "node:net";
