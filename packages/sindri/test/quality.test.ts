@@ -521,10 +521,14 @@ test("reports a command that cannot start or dies by signal as a tool failure", 
                     {
                         name: "signal",
                         command: [
-                            "node",
+                            process.execPath,
                             "-e",
                             "process.kill(process.pid, 'SIGTERM')",
                         ],
+                    },
+                    {
+                        name: "exit1",
+                        command: [process.execPath, "-e", "process.exit(1)"],
                     },
                 ],
             },
@@ -537,6 +541,8 @@ test("reports a command that cannot start or dies by signal as a tool failure", 
         "Tool failure [missing] Cannot start sindri-test-unavailable-executable",
     );
     expect(failure.output).toContain("Tool failure [signal]");
+    expect(failure.output).toContain("[exit1/exit] Exited with code 1");
+    expect(failure.output).not.toContain("Tool failure [exit1]");
 });
 
 test("writes parsed command failures to JSON while printing human output", () => {
