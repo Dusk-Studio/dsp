@@ -32,6 +32,10 @@
             "kind": "unit"
         },
         {
+            "name": "dev-stack-unit",
+            "kind": "unit"
+        },
+        {
             "name": "drizzle-effect-db",
             "kind": "db"
         },
