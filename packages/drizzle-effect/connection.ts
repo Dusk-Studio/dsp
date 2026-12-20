@@ -450,7 +450,13 @@ export function makeConnection(
         (prepare: boolean): Connection["executeValues"] =>
         (text, params) =>
             Effect.map(
-                executeQuery<unknown[]>(text, params, "array", undefined, prepare),
+                executeQuery<unknown[]>(
+                    text,
+                    params,
+                    "array",
+                    undefined,
+                    prepare,
+                ),
                 readRows,
             );
     const executeValues = executeValuesWith(true);
