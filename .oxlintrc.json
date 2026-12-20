@@ -1,8 +1,4 @@
 {
-    "options": {
-        "typeAware": false,
-        "typeCheck": false
-    },
     "rules": {
         "eslint/no-restricted-imports": [
             "error",

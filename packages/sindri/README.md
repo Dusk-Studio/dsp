@@ -2,7 +2,7 @@
 
 `@dusk/sindri` runs the product's quality gate: `sindri quality`. It runs the product's own oxfmt, oxlint and Knip config, Sindri's import-graph checks and the product's commands, then applies counted exceptions and reports one result.
 
-Sindri ships optional lint rules, but no formatter settings, Knip config or tsconfig. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the syntax-only oxfmt, oxlint and Knip binaries it runs. Type-dependent checks belong in the product's single typecheck pass (`effect-tsgo` / `tsc`), not in oxlint.
+Sindri ships optional lint rules, but no formatter settings, Knip config or tsconfig. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the syntax-only oxfmt, oxlint and Knip binaries it runs, spawning them through `process.execPath` so `sindri quality` runs under Bun without requiring `node` or `pnpm` on `PATH`. Type-dependent checks belong in the product's single typecheck pass (`effect-tsgo` / `tsc`), not in oxlint.
 
 ## Setup
 
@@ -27,22 +27,27 @@ the first pin bump. Run from the product root.
   sides of moves. DSP revision changes trigger full checks even when Git
   hides submodule changes. PRs use the event's base SHA if it is an ancestor of HEAD.
 - Markdown anywhere and all files under `docs/` drop out before selection.
-  A docs-only change exits before taking a heavy slot or running pnpm.
+  A docs-only change exits before taking a heavy slot or running the package manager.
   Unrecognized root files do not select checks.
-- For changes in `apps/*` or `packages/*`, pnpm lists the changed workspaces
-  and their transitive dependents. The command runs Turbo `check --only`
-  for those packages, then `pnpm lint` and `oxfmt --check` on their paths.
-  If the root depends on one, it also runs `tsc --noEmit` and includes `scripts/`.
-- Root Vitest runs through `pnpm test:unit` with selected directories and
+- For changes in `apps/*` or `packages/*`, `dsp-changed` detects `pnpm`
+  (`pnpm-workspace.yaml` or `pnpm-lock.yaml`) or `bun` (`bun.lock` or
+  `packageManager: "bun@..."`). In pnpm repos, pnpm lists the changed workspaces
+  and their transitive dependents; in Bun repos, `changed.ts` reads root
+  `package.json` `workspaces` (array or `{ packages }` object) and resolves
+  transitive dependents directly with no `pnpm` on `PATH`. It runs Turbo
+  `check --only` for those packages, then `lint` and `oxfmt --check` on their
+  paths (`pnpm`/`pnpm exec` or `bun run`/`bun x`). If the root depends on one,
+  it also runs `tsc --noEmit` and includes `scripts/`.
+- Root Vitest runs through `test:unit` with selected directories and
   `--changed <base> --passWithNoTests`. Use `dsp-changed --turbo` when
   workspaces each expose a Vitest `test:unit` task. Shared test support,
   fixtures, setup, runtime composition, package config and deleted files
   remove the Vitest filter for all affected packages.
-- Workspace manifests, lockfile, shared config, scripts, tests, tooling,
-  patches, CI workflows, Git hooks, DSP pins and unknown workspaces run
-  `pnpm quality` and `pnpm test:unit` without filters. Missing history,
-  failed workspace selection and rejected tree proofs also widen the run.
-  Pushes always run in full. Vitest cannot trace SQL-only dependencies.
+- Workspace manifests, lockfiles (`pnpm-lock.yaml`, `bun.lock`), shared config,
+  scripts, tests, tooling, patches, CI workflows, Git hooks, DSP pins and
+  unknown workspaces run `quality` and `test:unit` without filters. Missing
+  history, failed workspace selection and rejected tree proofs also widen the
+  run. Pushes always run in full. Vitest cannot trace SQL-only dependencies.
 
 For a custom command, run the product script under `dsp-heavy` and call
 `checkChanged` from `@dusk/sindri/changed`. Pass `units: "turbo"` for

@@ -312,7 +312,10 @@ await test("the opt-in browser build follows the plan and feeds both shard jobs"
         producer,
         /^        runs-on: \$\{\{ inputs\.browser-runner \|\| inputs\.runner \}\}$/mu,
     );
-    assert.match(producer, /run: pnpm install --frozen-lockfile/u);
+    assert.match(
+        producer,
+        /run: \$\{\{ inputs\.package-manager == 'bun' && 'bun install --frozen-lockfile' \|\| 'pnpm install --frozen-lockfile' \}\}/u,
+    );
     assert.match(
         producer,
         /key: dsp-handoff-\$\{\{ github.run_id \}\}-\$\{\{ github.run_attempt \}\}-browser-build-\$\{\{ job.check_run_id \}\}/u,
@@ -343,7 +346,7 @@ await test("the opt-in browser build follows the plan and feeds both shard jobs"
     );
     assert.ok(
         shard.indexOf("Verify and extract browser build") <
-            shard.indexOf("Run pnpm ci:browser"),
+            shard.indexOf("Run ci:browser"),
     );
     assert.match(
         workflow.job("browser-shard-cache"),
@@ -508,7 +511,7 @@ function browserBuildWorkflow() {
 await test("browser merge requires successful setup and shards", () => {
     const browser = browserBuildWorkflow().job("browser");
     const merge = browser.match(
-        /- run: pnpm ci:browser:merge\n +if: \$\{\{ (.*) \}\}/u,
+        /- name: Merge browser reports\n +run: \$\{\{ inputs\.package-manager == 'bun' && 'bun run ci:browser:merge' \|\| 'pnpm ci:browser:merge' \}\}\n +if: \$\{\{ (.*) \}\}/u,
     )?.[1];
     const verdict = browser.match(
         /- name: Require every browser shard to pass\n +if: \$\{\{ (.*) \}\}/u,
@@ -990,6 +993,11 @@ if (turbo) {
             /\$\{\{ (?:inputs\.turbo-remote-cache && )?endsWith\(github\.job, '-cache'\) \}\}/gu,
             "true",
         )
+        .replace(
+            /\$\{\{ inputs\.package-manager == 'bun' && inputs\.node-version == '' \}\}/gu,
+            "false",
+        )
+        .replace(/\$\{\{ inputs\.package-manager \}\}/gu, "pnpm")
         .replace(/\$\{\{ job\.services\.(postgres|redis)\.id \}\}/gu, "")
         .replace(/\$\{\{ github\.event_name.*?\}\}/gu, "local:rw,remote:rw");
     const envFile = join(cwd, "github-env");
@@ -1045,6 +1053,9 @@ await test("prepare rejects invalid labels before dispatch, including Mimir-only
                 GITHUB_OUTPUT: output,
                 CI_RUNNER: "blacksmith-8vcpu-ubuntu-2404-arm",
                 CI_LIGHT_RUNNER: "blacksmith-4vcpu-ubuntu-2404-arm",
+                CI_PACKAGE_MANAGER: "pnpm",
+                CI_BUN_VERSION: "",
+                CI_NODE_VERSION: "",
                 ...overrides,
             },
             encoding: "utf8",
@@ -1052,6 +1063,76 @@ await test("prepare rejects invalid labels before dispatch, including Mimir-only
     };
     assert.equal(run().status, 0);
     assert.equal(readFileSync(output, "utf8"), "valid=true\n");
+    assert.equal(run({ CI_PACKAGE_MANAGER: "bun" }).status, 0);
+    assert.equal(
+        run({ CI_PACKAGE_MANAGER: "bun", CI_BUN_VERSION: "1.5.0" }).status,
+        0,
+    );
+    assert.equal(
+        run({
+            CI_PACKAGE_MANAGER: "bun",
+            CI_BUN_VERSION: "1.5.0",
+            CI_NODE_VERSION: "26",
+        }).status,
+        0,
+    );
+    {
+        const result = run({
+            CI_PACKAGE_MANAGER: "pnpm",
+            CI_NODE_VERSION: "26",
+        });
+        assert.equal(result.status, 1);
+        assert.ok(
+            result.stdout.includes(
+                "::error::Input node-version is only supported when package-manager is bun.",
+            ),
+        );
+        assert.equal(readFileSync(output, "utf8"), "");
+    }
+    for (const badNode of ["26 ", "26\n24", "\t26"]) {
+        const result = run({
+            CI_PACKAGE_MANAGER: "bun",
+            CI_NODE_VERSION: badNode,
+        });
+        assert.equal(result.status, 1, `node-version=${JSON.stringify(badNode)}`);
+        assert.ok(
+            result.stdout.includes(
+                "::error::Input node-version must not contain whitespace.",
+            ),
+        );
+        assert.equal(readFileSync(output, "utf8"), "");
+    }
+    for (const badPm of ["", "npm", "yarn", "pnpm\nbun", " bun"]) {
+        const result = run({ CI_PACKAGE_MANAGER: badPm });
+        assert.equal(
+            result.status,
+            1,
+            `package-manager=${JSON.stringify(badPm)}`,
+        );
+        assert.ok(
+            result.stdout.includes(
+                "::error::Input package-manager must be pnpm or bun.",
+            ),
+        );
+        assert.equal(readFileSync(output, "utf8"), "");
+    }
+    for (const badVersion of ["1.5.0 ", "1.5.0\n2.0.0", "\t1.5.0"]) {
+        const result = run({
+            CI_PACKAGE_MANAGER: "bun",
+            CI_BUN_VERSION: badVersion,
+        });
+        assert.equal(
+            result.status,
+            1,
+            `bun-version=${JSON.stringify(badVersion)}`,
+        );
+        assert.ok(
+            result.stdout.includes(
+                "::error::Input bun-version must not contain whitespace.",
+            ),
+        );
+        assert.equal(readFileSync(output, "utf8"), "");
+    }
     for (const [, variable, input] of labels) {
         assert.equal(
             run({ [variable]: "blacksmith-2vcpu-ubuntu-2404" }).status,
@@ -1861,4 +1942,459 @@ with zipfile.ZipFile(archive, "w") as zf:
             assert.match(result.stderr, /Unsafe artifact|rejected:/u);
         }
     }
+});
+
+await test("reusable-ci supports bun package-manager alongside pnpm default", () => {
+    const source = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const workflow = browserBuildWorkflow();
+
+    // Inputs default to pnpm and empty bun-version.
+    assert.match(
+        source,
+        /^ {12}package-manager:\n {16}description: Package manager for caller jobs \(pnpm or bun\)\n {16}type: string\n {16}default: pnpm$/mu,
+    );
+    assert.match(
+        source,
+        /^ {12}bun-version:\n {16}description: Optional Bun version override for oven-sh\/setup-bun\n {16}type: string\n {16}default: ""$/mu,
+    );
+    assert.match(
+        source,
+        /^ {12}node-version:\n {16}description: Optional Node\.js version to install in bun mode for Node-only tools such as Vitest forks pool\n {16}type: string\n {16}default: ""$/mu,
+    );
+
+    // Setup anchors gate pnpm/node/pnpm-store on pnpm mode and configure setup-bun + cache-bun.
+    const gate = workflow.job("gate");
+    assert.match(
+        gate,
+        /- &setup-pnpm\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' && inputs\.package-manager == 'pnpm' \}\}/u,
+    );
+    assert.match(
+        gate,
+        /- &setup-node\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' && inputs\.package-manager == 'pnpm' \}\}/u,
+    );
+    assert.match(
+        gate,
+        /- &setup-bun-node\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' && inputs\.package-manager == 'bun' && inputs\.node-version != '' \}\}\n {14}uses: actions\/setup-node@[0-9a-f]{40} # v7\n {14}with:\n {18}node-version: \$\{\{ inputs\.node-version \}\}\n {18}package-manager-cache: false/u,
+    );
+    assert.match(
+        gate,
+        /- &check-pnpm-store\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' && inputs\.package-manager == 'pnpm' \}\}/u,
+    );
+    const bunVersionFileExpr = gate.match(
+        /- &setup-bun\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' \}\}\n {14}uses: oven-sh\/setup-bun@[0-9a-f]{40} # v2\n {14}with:\n {18}bun-version: \$\{\{ inputs\.bun-version \}\}\n {18}bun-version-file: \$\{\{ (.*) \}\}/u,
+    )?.[1];
+    assert.ok(bunVersionFileExpr, "setup-bun anchor");
+    const evalExpr = (expr, inputs) =>
+        runInNewContext(
+            expr.replace(
+                /\binputs\.([\w-]+)/gu,
+                (_, key) => `inputs[${JSON.stringify(key)}]`,
+            ),
+            { inputs },
+        );
+    assert.equal(
+        evalExpr(bunVersionFileExpr, {
+            "package-manager": "pnpm",
+            "bun-version": "",
+        }),
+        "",
+    );
+    assert.equal(
+        evalExpr(bunVersionFileExpr, {
+            "package-manager": "bun",
+            "bun-version": "",
+        }),
+        "package.json",
+    );
+    assert.equal(
+        evalExpr(bunVersionFileExpr, {
+            "package-manager": "bun",
+            "bun-version": "1.5.0",
+        }),
+        "",
+    );
+    assert.equal(
+        evalExpr(bunVersionFileExpr, {
+            "package-manager": "pnpm",
+            "bun-version": "1.5.0",
+        }),
+        "",
+    );
+    assert.match(
+        gate,
+        /- &cache-bun\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' && inputs\.package-manager == 'bun' \}\}\n {14}uses: actions\/cache@[0-9a-f]{40} # v5\.1\.0\n {14}with:\n {18}path: ~\/\.bun\/install\/cache\n {18}key: \$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-bun-\$\{\{ hashFiles\('bun\.lock'\) \}\}\n {18}restore-keys: \$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-bun-/u,
+    );
+
+    // Every job using *setup-bun also attaches *cache-bun right after it.
+    for (const jobName of [
+        "plan",
+        "browser-shard",
+        "browser",
+        "unit-shard",
+        "db-shard",
+        "db",
+        "db-cache",
+    ]) {
+        assert.match(
+            workflow.job(jobName),
+            /- \*setup-node\n {12}- \*setup-bun-node\n {12}- \*setup-bun\n {12}- \*cache-bun/u,
+            `${jobName} includes *setup-bun-node and *cache-bun alongside *setup-bun`,
+        );
+    }
+
+    // Frozen installs, uncached tool-mode ci:db, and browser merge dispatch by package-manager.
+    for (const [label, jobName, pattern, expectedPnpm, expectedBun] of [
+        [
+            "tool-mode install",
+            "gate",
+            /- name: Install tool dependencies\n(?: {14}.*\n)*? {14}run: \$\{\{ (.*) \}\}/u,
+            "pnpm install --frozen-lockfile",
+            "bun install --frozen-lockfile",
+        ],
+        [
+            "uncached tool-mode ci:db",
+            "gate",
+            /- name: Run ci:db\n {14}run: \$\{\{ (.*) \}\}/u,
+            "pnpm ci:db",
+            "bun run ci:db",
+        ],
+        [
+            "plan install",
+            "plan",
+            /- name: Install dependencies\n {14}run: \$\{\{ (.*) \}\}/u,
+            "pnpm install --frozen-lockfile",
+            "bun install --frozen-lockfile",
+        ],
+        [
+            "browser merge",
+            "browser",
+            /- name: Merge browser reports\n {14}run: \$\{\{ (.*) \}\}/u,
+            "pnpm ci:browser:merge",
+            "bun run ci:browser:merge",
+        ],
+    ]) {
+        const expr = workflow.job(jobName).match(pattern)?.[1];
+        assert.ok(expr, label);
+        assert.equal(
+            evalExpr(expr, { "package-manager": "pnpm" }),
+            expectedPnpm,
+            `${label} (pnpm)`,
+        );
+        assert.equal(
+            evalExpr(expr, { "package-manager": "bun" }),
+            expectedBun,
+            `${label} (bun)`,
+        );
+    }
+});
+
+await test("run-ci-stage dispatches bun commands and omits node from runtime fingerprint in bun mode", () => {
+    const workflow = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const rawScript = workflow.match(
+        /^ {14}run: &run-ci-stage \|\n((?:^ {18}.*\n)+)/mu,
+    )?.[1];
+    assert.ok(rawScript);
+    const bunScript = rawScript
+        .replace(/^ {18}/gmu, "")
+        .replace(
+            /\$\{\{ (?:inputs\.turbo-remote-cache && )?endsWith\(github\.job, '-cache'\) \}\}/gu,
+            "true",
+        )
+        .replace(
+            /\$\{\{ inputs\.package-manager == 'bun' && inputs\.node-version == '' \}\}/gu,
+            "true",
+        )
+        .replace(/\$\{\{ inputs\.package-manager \}\}/gu, "bun")
+        .replace(/\$\{\{ job\.services\.(postgres|redis)\.id \}\}/gu, "");
+
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-bun-stage-"));
+    const cwd = workspace.path;
+    const bin = join(cwd, "bin");
+    mkdirSync(bin);
+    const callsLog = join(cwd, "calls.log");
+    writeFileSync(
+        join(bin, "bun"),
+        `#!/bin/sh
+if [ "$1" = "--version" ]; then
+    echo "1.5.0-fixture"
+    exit 0
+fi
+printf '%s|%s\\n' "$*" "\${DSP_CI_TEST_RUNTIME:-}" >> ${JSON.stringify(callsLog)}
+`,
+        { mode: 0o755 },
+    );
+    // Deliberately provide a failing node & pnpm shim so any accidental invocation fails the test.
+    for (const forbidden of ["node", "pnpm"]) {
+        writeFileSync(
+            join(bin, forbidden),
+            `#!/bin/sh\necho "forbidden ${forbidden} called" >&2\nexit 99\n`,
+            { mode: 0o755 },
+        );
+    }
+
+    const setupCacheEnv = () => {
+        const secrets = join(cwd, ".git/dsp-cache-env");
+        mkdirSync(secrets, { recursive: true });
+        for (const [key, value] of Object.entries({
+            TURBO_API: "https://cache.example",
+            TURBO_TEAM: "team-fixture",
+            TURBO_TOKEN: "token-fixture",
+            TURBO_REMOTE_CACHE_SIGNATURE_KEY: "fixture-signing-key-with-32-bytes",
+        })) {
+            writeFileSync(join(secrets, key), `${key}='${value}'`);
+        }
+    };
+
+    const runStage = (stage, cachedToolMode = "") => {
+        setupCacheEnv();
+        writeFileSync(callsLog, "");
+        const result = spawnSync("bash", ["-eo", "pipefail", "-c", bunScript], {
+            cwd,
+            env: {
+                ...process.env,
+                PATH: `${bin}:${process.env.PATH}`,
+                GITHUB_WORKSPACE: cwd,
+                DSP_CI_TEST_STAGE: stage,
+                DSP_CI_CACHED_TOOL_MODE: cachedToolMode,
+                RUNNER_OS: "Linux",
+                RUNNER_ARCH: "ARM64",
+            },
+            encoding: "utf8",
+        });
+        assert.equal(result.status, 0, result.stderr);
+        return readFileSync(callsLog, "utf8").trim().split("\n");
+    };
+
+    for (const stage of ["gate", "unit", "db", "browser"]) {
+        const lines = runStage(stage);
+        assert.equal(lines.length, 1);
+        const [args, runtime] = lines[0].split("|");
+        assert.equal(args, `run ci:${stage}`);
+        assert.match(runtime, /^Linux\/ARM64\/.+\/1\.5\.0-fixture$/u);
+        assert.doesNotMatch(runtime, /v\d+\.\d+\.\d+/u);
+    }
+
+    const toolLines = runStage("gate", "true");
+    assert.deepEqual(
+        toolLines.map((line) => line.split("|")[0]),
+        ["run ci:gate", "run ci:db"],
+    );
+
+    // When a Bun caller opts into node-version, runtime includes node --version too.
+    const bunWithNodeScript = rawScript
+        .replace(/^ {18}/gmu, "")
+        .replace(
+            /\$\{\{ (?:inputs\.turbo-remote-cache && )?endsWith\(github\.job, '-cache'\) \}\}/gu,
+            "true",
+        )
+        .replace(
+            /\$\{\{ inputs\.package-manager == 'bun' && inputs\.node-version == '' \}\}/gu,
+            "false",
+        )
+        .replace(/\$\{\{ inputs\.package-manager \}\}/gu, "bun")
+        .replace(/\$\{\{ job\.services\.(postgres|redis)\.id \}\}/gu, "");
+    writeFileSync(
+        join(bin, "node"),
+        '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "v26.5.0-fixture"; exit 0; fi\nexit 99\n',
+        { mode: 0o755 },
+    );
+    setupCacheEnv();
+    writeFileSync(callsLog, "");
+    const withNode = spawnSync(
+        "bash",
+        ["-eo", "pipefail", "-c", bunWithNodeScript],
+        {
+            cwd,
+            env: {
+                ...process.env,
+                PATH: `${bin}:${process.env.PATH}`,
+                GITHUB_WORKSPACE: cwd,
+                DSP_CI_TEST_STAGE: "db",
+                RUNNER_OS: "Linux",
+                RUNNER_ARCH: "ARM64",
+            },
+            encoding: "utf8",
+        },
+    );
+    assert.equal(withNode.status, 0, withNode.stderr);
+    const [dbArgs, dbRuntime] = readFileSync(callsLog, "utf8").trim().split("|");
+    assert.equal(dbArgs, "run ci:db");
+    assert.match(
+        dbRuntime,
+        /^Linux\/ARM64\/.+\/v26\.5\.0-fixture\/1\.5\.0-fixture$/u,
+    );
+});
+
+await test("browser build symlink validation runs under bun without node on PATH", () => {
+    const workflow = browserBuildWorkflow();
+    const producer = workflow
+        .script("plan", "Build and package browser outputs")
+        .replace(/\$\{\{ inputs\.package-manager \}\}/gu, "bun");
+    using workspace = mkdtempDisposableSync(
+        join(tmpdir(), "dsp-bun-browser-build-"),
+    );
+    const cwd = workspace.path;
+    const bin = join(cwd, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+        join(bin, "node"),
+        '#!/bin/sh\necho "forbidden node called" >&2\nexit 99\n',
+        { mode: 0o755 },
+    );
+    const git = (...args) =>
+        execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+    git("init", "--quiet");
+    git(
+        "-c",
+        "user.name=DSP",
+        "-c",
+        "user.email=dsp@example.invalid",
+        "commit",
+        "--allow-empty",
+        "--quiet",
+        "-m",
+        "fixture",
+    );
+    const env = {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        RUNNER_TEMP: cwd,
+        GITHUB_RUN_ID: "42",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_OUTPUT: join(cwd, "output"),
+        BUILD_PATHS: "apps/app/build/\napps/app/alias\napps/app/generated/\n",
+        PRODUCER_JOB_ID: "456",
+        BUILD_COMMAND: `mkdir -p apps/app/build apps/app/generated
+            printf '<h1>Bun build</h1>\\n' > apps/app/generated/index.html
+            ln -sfn generated apps/app/alias`,
+    };
+    const run = (overrides = {}) =>
+        spawnSync("bash", ["-eo", "pipefail", "-c", producer], {
+            cwd,
+            env: { ...env, ...overrides },
+            encoding: "utf8",
+        });
+
+    const ok = run();
+    assert.equal(ok.status, 0, ok.stderr);
+    const missingTarget = run({ BUILD_PATHS: "apps/app/alias" });
+    assert.equal(missingTarget.status, 1);
+    assert.match(
+        missingTarget.stderr,
+        /"apps\/app\/alias" needs "apps\/app\/generated"/u,
+    );
+});
+
+await test("Resolve Playwright cache key parses bun.lock JSONC under bun without node or pnpm", () => {
+    const workflow = browserBuildWorkflow();
+    const raw = workflow.script("browser-shard", "Resolve Playwright cache key");
+    const bunScript = raw.replace(/\$\{\{ inputs\.package-manager \}\}/gu, "bun");
+    const pnpmScript = raw.replace(
+        /\$\{\{ inputs\.package-manager \}\}/gu,
+        "pnpm",
+    );
+
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-pw-cache-"));
+    const cwd = workspace.path;
+    const bin = join(cwd, "bin");
+    mkdirSync(bin);
+    for (const forbidden of ["node", "pnpm"]) {
+        writeFileSync(
+            join(bin, forbidden),
+            `#!/bin/sh\necho "forbidden ${forbidden} called" >&2\nexit 99\n`,
+            { mode: 0o755 },
+        );
+    }
+    const output = join(cwd, "output");
+    const runScript = (script, dir) => {
+        writeFileSync(output, "");
+        const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+            cwd: dir,
+            env: {
+                ...process.env,
+                PATH: `${bin}:${process.env.PATH}`,
+                GITHUB_OUTPUT: output,
+                RUNNER_OS: "Linux",
+                RUNNER_ARCH: "ARM64",
+            },
+            encoding: "utf8",
+        });
+        assert.equal(result.status, 0, result.stderr);
+        return {
+            stdout: result.stdout,
+            output: readFileSync(output, "utf8").trim(),
+        };
+    };
+
+    // Single locked version with JSONC comments, trailing commas, sibling packages, and nested duplicate.
+    const singleDir = join(cwd, "single");
+    mkdirSync(singleDir);
+    writeFileSync(
+        join(singleDir, "bun.lock"),
+        `{
+  // Bun lockfile fixture
+  "lockfileVersion": 1,
+  "packages": {
+    "playwright": ["playwright@1.58.2", "", { "dependencies": { "playwright-core": "1.58.2" } }, "sha512-aaa",],
+    "apps/web/playwright": ["playwright@1.58.2", "", {}, "sha512-aaa"],
+    "playwright-core": ["playwright-core@1.58.2", "", {}, "sha512-bbb"],
+    "@playwright/test": ["@playwright/test@1.58.2", "", {}, "sha512-ccc"],
+  },
+}
+`,
+    );
+    const single = runScript(bunScript, singleDir);
+    assert.match(single.output, /^key=playwright-Linux-ARM64-.+-1\.58\.2$/u);
+
+    // Multiple distinct Playwright versions -> skip cache.
+    const multiDir = join(cwd, "multi");
+    mkdirSync(multiDir);
+    writeFileSync(
+        join(multiDir, "bun.lock"),
+        `{
+  "lockfileVersion": 1,
+  "packages": {
+    "playwright": ["playwright@1.58.2", "", {}, "sha512-aaa"],
+    "apps/legacy/playwright": ["playwright@1.57.0", "", {}, "sha512-ddd"],
+  },
+}
+`,
+    );
+    const multi = runScript(bunScript, multiDir);
+    assert.equal(multi.output, "");
+    assert.match(multi.stdout, /found 2/u);
+
+    // Missing Playwright in bun.lock -> skip cache.
+    const noPwDir = join(cwd, "no-pw");
+    mkdirSync(noPwDir);
+    writeFileSync(
+        join(noPwDir, "bun.lock"),
+        `{ "lockfileVersion": 1, "packages": { "playwright-core": ["playwright-core@1.58.2", "", {}, "sha512-bbb"] } }\n`,
+    );
+    const noPw = runScript(bunScript, noPwDir);
+    assert.equal(noPw.output, "");
+    assert.match(noPw.stdout, /found 0/u);
+
+    // Missing bun.lock -> skip cache.
+    const missingLockDir = join(cwd, "missing-lock");
+    mkdirSync(missingLockDir);
+    const missingLock = runScript(bunScript, missingLockDir);
+    assert.equal(missingLock.output, "");
+    assert.match(missingLock.stdout, /found 0/u);
+
+    // pnpm mode still parses pnpm-lock.yaml.
+    const pnpmDir = join(cwd, "pnpm-mode");
+    mkdirSync(pnpmDir);
+    writeFileSync(
+        join(pnpmDir, "pnpm-lock.yaml"),
+        `lockfileVersion: '9.0'\npackages:\n  playwright@1.58.2:\n    resolution: {integrity: sha512-aaa}\n`,
+    );
+    const pnpmRes = runScript(pnpmScript, pnpmDir);
+    assert.match(pnpmRes.output, /^key=playwright-Linux-ARM64-.+-1\.58\.2$/u);
 });

@@ -167,6 +167,9 @@ for (const [key, value] of Object.entries({
     "db-selection": "empty",
     "browser-selection": "empty",
     "tool-mode": true,
+    "package-manager": "bun",
+    "bun-version": "1.5.0",
+    "node-version": "26",
     "browser-build-command": "pnpm build",
     "future-input": true,
 })) {

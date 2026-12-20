@@ -20,6 +20,10 @@ See the [shared agent docs](docs/agent/README.md) for stack rules and review che
 
 ## Mount in a product
 
+Products can consume DSP with **pnpm** (default) or **Bun 1.5**.
+
+### pnpm consumer
+
 Use Node >=26, Bun 1.3.14 or newer, and pnpm 12.4.2.
 
 1. Add this repository as a Git submodule at `packages/dusk-shared`.
@@ -34,6 +38,39 @@ Use Node >=26, Bun 1.3.14 or newer, and pnpm 12.4.2.
 4. Add the packages each README names as `workspace:*` development dependencies, then run `pnpm install` from the product root.
 
 Run pnpm from the product root, never inside the mounted submodule. An install inside the submodule creates a second copy of shared dependencies such as Playwright and Effect.
+
+### Bun 1.5 consumer
+
+Bun callers need `bun.lock` and no `pnpm-lock.yaml`, `pnpm`, or `engines.node` requirement.
+
+1. Add this repository as a Git submodule at `packages/dusk-shared`.
+2. Pin Bun in the product's root `package.json` (for example `"packageManager": "bun@1.5.0"`), include `"packages/dusk-shared/packages/*"` in `workspaces`, and declare the required `catalog` entries in `workspaces.catalog`.
+3. Add the packages each README names as `workspace:*` development dependencies and run `bun install` from the product root.
+4. Expose the standard root CI scripts (`ci:gate`, `ci:unit`, `ci:db`, `ci:browser`, `ci:browser:merge`, plus `quality`, `lint`, and `test:unit` when using `dsp-changed`).
+5. Call `.github/workflows/reusable-ci.yml` with `package-manager: bun` and `bun-version: '1.5.0'` (pinning both the workflow call and submodule to the same DSP commit):
+
+    ```yaml
+    jobs:
+        ci:
+            permissions:
+                actions: read
+                contents: read
+                id-token: write
+                pull-requests: read
+            uses: Dusk-Studio/dsp/.github/workflows/reusable-ci.yml@<dsp-sha>
+            with:
+                runner: blacksmith-4vcpu-ubuntu-2404-arm
+                postgres: true
+                package-manager: bun
+                bun-version: "1.5.0"
+                # Required only when caller runs Node-only specialist tools such as
+                # Vitest 5.x `dbPreset` (`pool: "forks"`) or Playwright:
+                node-version: "26"
+    ```
+
+In `bun` mode, `reusable-ci.yml` skips `setup-pnpm`, `setup-node` (unless `node-version` is set), and pnpm store checks; caches `~/.bun/install/cache` keyed on `bun.lock`; runs `bun install --frozen-lockfile` in `tool-mode` and `plan`; dispatches `bun run ci:<stage>`; validates browser build symlinks with `bun`; and resolves the Playwright cache key from `bun.lock`.
+
+**Limits:** Vitest 5.1.1's `forks` pool fails under Bun (`child.channel?.unref is not a function`). `@dusk/test-db`'s `dbPreset` stays on `pool: "forks"` to preserve per-worker process and environment isolation, so Bun callers running `dbPreset` (or Playwright) should pass `node-version` (for example `node-version: '26'`) instead of relying on an incidental runner Node install. `setup-node` runs with `package-manager-cache: false` and never pulls in pnpm.
 
 Shared changes land here first. Products then bump their submodule pin and update to the new API in the same change.
 
