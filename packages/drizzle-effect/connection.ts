@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -138,6 +140,52 @@ let ownerKeys = 0;
 // timestamp, timestamptz, interval and their arrays, plus numeric[].
 const rawTypes = new Set([1082, 1114, 1184, 1186, 1182, 1115, 1185, 1187, 1231]);
 
+// Cap named prepared statements per pooled connection and fall back to unnamed
+// queries on overflow; a JS LRU alone would leak prepared statements on Postgres
+// unless it also issued DEALLOCATE and updated pg's private parsedStatements map.
+const MAX_PREPARED_STATEMENTS = 256;
+const MAX_SEEN_STATEMENTS = 512;
+const MAX_PREPARABLE_TEXT_LENGTH = 65_536;
+
+type PreparedStatements = {
+    readonly seen: Set<string>;
+    readonly prepared: Map<string, string>;
+};
+
+const preparedByClient = new WeakMap<PoolClient, PreparedStatements>();
+
+function preparedStatementsFor(client: PoolClient): PreparedStatements {
+    let state = preparedByClient.get(client);
+    if (!state) {
+        state = { seen: new Set(), prepared: new Map() };
+        preparedByClient.set(client, state);
+    }
+    return state;
+}
+
+function selectPreparedName(
+    state: PreparedStatements,
+    text: string,
+    paramsLength: number,
+): { name: string | undefined; promoting: boolean } {
+    if (paramsLength === 0 || text.length > MAX_PREPARABLE_TEXT_LENGTH)
+        return { name: undefined, promoting: false };
+    const existing = state.prepared.get(text);
+    if (existing !== undefined) return { name: existing, promoting: false };
+    if (state.prepared.size >= MAX_PREPARED_STATEMENTS)
+        return { name: undefined, promoting: false };
+    const key = createHash("sha256").update(text).digest("hex").slice(0, 32);
+    if (!state.seen.has(key)) {
+        if (state.seen.size >= MAX_SEEN_STATEMENTS) {
+            const oldest = state.seen.values().next().value;
+            if (oldest !== undefined) state.seen.delete(oldest);
+        }
+        state.seen.add(key);
+        return { name: undefined, promoting: false };
+    }
+    return { name: `de_${key}`, promoting: true };
+}
+
 function overlappingSavepoint() {
     return statementError(
         new Error(
@@ -153,6 +201,7 @@ export function makeConnection(
     cleanupMs: number,
 ) {
     const client = poolClient as PgLease;
+    const prepared = preparedStatementsFor(poolClient);
     const types =
         options.types === undefined
             ? {
@@ -183,9 +232,10 @@ export function makeConnection(
         params: ReadonlyArray<unknown>,
         rowMode?: "array",
         onRow?: (row: R) => void,
+        prepare = true,
     ): Effect.Effect<PgResult<R>, SqlError> {
         return Effect.withFiber((fiber) =>
-            enqueue<R>(fiber.context, text, params, rowMode, onRow),
+            enqueue<R>(fiber.context, text, params, rowMode, onRow, prepare),
         );
     }
 
@@ -195,6 +245,7 @@ export function makeConnection(
         params: ReadonlyArray<unknown>,
         rowMode: "array" | undefined,
         onRow: ((row: R) => void) | undefined,
+        prepare: boolean,
     ): Effect.Effect<PgResult<R>, SqlError> {
         return Effect.callback((resume) => {
             // Check as we enqueue. Work already queued runs ahead of SAVEPOINT.
@@ -247,11 +298,29 @@ export function makeConnection(
                 const settled = Promise.withResolvers<void>();
                 let response: Exit.Exit<PgResult<R>, SqlError> | undefined;
                 let ready = false;
+                const { name, promoting } = prepare
+                    ? selectPreparedName(prepared, text, params.length)
+                    : { name: undefined, promoting: false };
+                let parsed = false;
+                const onParse = () => {
+                    parsed = true;
+                };
                 let cancelled = false;
                 const complete = () => {
                     if (response === undefined || !ready) return;
                     client.off("end", onEnd);
                     client.connection.off("readyForQuery", onReady);
+                    if (promoting)
+                        client.connection.off("parseComplete", onParse);
+                    if (
+                        promoting &&
+                        parsed &&
+                        !discard &&
+                        name !== undefined &&
+                        prepared.prepared.size < MAX_PREPARED_STATEMENTS
+                    ) {
+                        prepared.prepared.set(text, name);
+                    }
                     settled.resolve();
                     if (!stopped) finish(response);
                 };
@@ -311,7 +380,13 @@ export function makeConnection(
                     }
                 };
 
-                const config = { text, values: [...params], rowMode, types };
+                const config = {
+                    text,
+                    values: [...params],
+                    rowMode,
+                    types,
+                    ...(name === undefined ? {} : { name }),
+                };
                 const query = new Query<R, unknown[]>(config, (cause, result) => {
                     // A parameter pg can't serialize fails in prepare, then pg calls
                     // back again with an empty success on ReadyForQuery. Keep the first.
@@ -334,12 +409,17 @@ export function makeConnection(
                 active = turn.promise;
                 client.once("end", onEnd);
                 client.connection.once("readyForQuery", onReady);
+                if (promoting) client.connection.once("parseComplete", onParse);
                 const parameters = client.connectionParameters;
                 const readTimeout = parameters.query_timeout;
                 try {
                     // pg reads this synchronously in query(). Only this call uses the bridge deadline.
                     parameters.query_timeout = false;
                     client.query(query);
+                    // pg closes a named statement on the wire when bind serialization throws
+                    // synchronously without clearing parsedStatements; retire this client.
+                    if (name !== undefined && response !== undefined)
+                        discard = true;
                 } catch (cause) {
                     response = Exit.fail(statementError(cause));
                     retire();
@@ -354,13 +434,27 @@ export function makeConnection(
 
     const readRows = <R extends QueryResultRow>(result: PgResult<R>): R[] =>
         Array.isArray(result) ? result.flatMap((each) => each.rows) : result.rows;
-    const execute: Connection["execute"] = (text, params, transformRows) =>
-        Effect.map(executeQuery<Row>(text, params), (result) => {
-            const rows = readRows(result);
-            return transformRows ? transformRows(rows) : rows;
-        });
-    const executeValues: Connection["executeValues"] = (text, params) =>
-        Effect.map(executeQuery<unknown[]>(text, params, "array"), readRows);
+    const executeWith =
+        (prepare: boolean): Connection["execute"] =>
+        (text, params, transformRows) =>
+            Effect.map(
+                executeQuery<Row>(text, params, undefined, undefined, prepare),
+                (result) => {
+                    const rows = readRows(result);
+                    return transformRows ? transformRows(rows) : rows;
+                },
+            );
+    const execute = executeWith(true);
+    const executeUnprepared = executeWith(false);
+    const executeValuesWith =
+        (prepare: boolean): Connection["executeValues"] =>
+        (text, params) =>
+            Effect.map(
+                executeQuery<unknown[]>(text, params, "array", undefined, prepare),
+                readRows,
+            );
+    const executeValues = executeValuesWith(true);
+    const executeValuesUnprepared = executeValuesWith(false);
     const executeStream: Connection["executeStream"] = (
         text,
         params,
@@ -382,10 +476,11 @@ export function makeConnection(
         executeRaw: (text, params) => executeQuery<Row>(text, params),
         executeStream,
         executeValues,
-        executeValuesUnprepared: executeValues,
-        executeUnprepared: execute,
+        executeValuesUnprepared,
+        executeUnprepared,
     };
-    const control = (text: string) => Effect.asVoid(executeQuery<Row>(text, []));
+    const control = (text: string) =>
+        Effect.asVoid(executeQuery<Row>(text, [], undefined, undefined, false));
     const controlIfOpen = (text: string) =>
         Effect.suspend(() => {
             const status = client.getTransactionStatus();
@@ -437,7 +532,7 @@ export function makeConnection(
                     );
                 }),
             ),
-        commit: executeQuery<Row>("COMMIT", []).pipe(
+        commit: executeQuery<Row>("COMMIT", [], undefined, undefined, false).pipe(
             Effect.flatMap((result) =>
                 !Array.isArray(result) && result.command === "COMMIT"
                     ? Effect.void

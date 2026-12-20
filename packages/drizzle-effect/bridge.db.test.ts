@@ -677,3 +677,52 @@ test("owned pool finalizer waits for connected clients to finish closing before 
     events.push("disposed");
     expect(events).toEqual(["client.end", "disposed"]);
 });
+
+test("caps recurring parameterized shapes and keeps the original query with fresh values", () =>
+    withBridge(1, async (runtime) => {
+        await runtime.runPromise(
+            Effect.gen(function* () {
+                const sql = yield* SqlClientTag;
+                const names = sql`select name from pg_prepared_statements`;
+                const use = (n: number, v: number) =>
+                    sql.unsafe<{ v: number }>(
+                        "select $1::integer as v /* shape " + n + " */",
+                        [v],
+                    );
+                yield* use(0, 1);
+                expect(yield* names).toHaveLength(0);
+                expect(yield* use(0, 2)).toEqual([{ v: 2 }]);
+                expect(yield* names).toHaveLength(1);
+                for (let i = 1; i <= 270; i++) {
+                    yield* use(i, 1);
+                    yield* use(i, 2);
+                }
+                expect(yield* names).toHaveLength(256);
+                expect(yield* use(0, 9)).toEqual([{ v: 9 }]);
+                expect(yield* use(270, 11)).toEqual([{ v: 11 }]);
+                expect(yield* names).toHaveLength(256);
+            }),
+        );
+    }));
+test.each([1, 2])("recovers from a bind error after %i named-shape hits", (n) =>
+    withBridge(1, async (runtime) => {
+        await runtime.runPromise(
+            Effect.gen(function* () {
+                const sql = yield* SqlClientTag;
+                const use = (v: unknown) =>
+                    sql.unsafe<{ v: number }>("select $1::integer as v", [v]);
+                for (let i = 0; i < n; i++) yield* use(i);
+                const error = yield* Effect.flip(
+                    use({
+                        toPostgres() {
+                            throw new Error("cannot serialize");
+                        },
+                    }),
+                );
+                expect(error._tag).toBe("SqlError");
+                for (let i = 0; i < 3; i++)
+                    expect(yield* use(i)).toEqual([{ v: i }]);
+            }),
+        );
+    }),
+);
