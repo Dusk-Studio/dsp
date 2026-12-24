@@ -9,7 +9,6 @@ import {
     readdirSync,
     readFileSync,
     rmSync,
-    unlinkSync,
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,23 +26,48 @@ export function voyagerArtifactHash(repository, key) {
         .digest("hex");
 }
 
-export function readVoyagerCredentials(directory) {
-    const credentials = {};
-    for (const key of ["TURBO_API", "TURBO_TEAM", "TURBO_TOKEN"]) {
-        const file = join(directory, key);
-        const data = readFileSync(file, "utf8");
-        const prefix = `${key}='`;
-        if (!data.startsWith(prefix) || !data.endsWith("'")) {
-            throw new Error(`Could not read the ${key} handoff setting`);
+export function readVoyagerCredentials(
+    directory,
+    mask = (value) => {
+        if (process.env.GITHUB_ACTIONS === "true") {
+            process.stdout.write(`::add-mask::${value.replaceAll("%", "%25")}\n`);
         }
-        const value = data.slice(prefix.length, -1);
-        if (!value || /[\r\n]/u.test(value)) {
+    },
+) {
+    const file = join(directory, "secrets.env");
+    let raw;
+    try {
+        raw = readFileSync(file, "utf8");
+    } finally {
+        rmSync(file, { force: true });
+        rmSync(directory, { recursive: true, force: true });
+    }
+    const required = ["TURBO_API", "TURBO_TEAM", "TURBO_TOKEN"];
+    const requiredSet = new Set(required);
+    const credentials = {};
+    for (const line of raw.split("\n")) {
+        if (!line) continue;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*='.*'$/u.test(line) || line.includes("\r")) {
+            throw new Error("Could not parse a handoff setting line");
+        }
+        const eq = line.indexOf("=");
+        const key = line.slice(0, eq);
+        if (!requiredSet.has(key)) continue;
+        if (Object.hasOwn(credentials, key)) {
+            throw new Error(`Duplicate ${key} handoff setting`);
+        }
+        const value = line.slice(eq + 2, -1);
+        if (!value) {
             throw new Error(`${key} must be a nonempty single line`);
         }
+        mask(value);
         credentials[key] = value;
-        unlinkSync(file);
     }
-    rmSync(directory, { recursive: true, force: true });
+    for (const key of required) {
+        if (!credentials[key]) {
+            throw new Error(`Missing ${key} handoff setting`);
+        }
+    }
     return {
         api: credentials.TURBO_API.replace(/\/+$/u, ""),
         team: credentials.TURBO_TEAM,

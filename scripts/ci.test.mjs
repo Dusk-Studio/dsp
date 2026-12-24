@@ -3,6 +3,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
     chmodSync,
     cpSync,
+    existsSync,
     mkdirSync,
     mkdtempDisposableSync,
     readFileSync,
@@ -138,20 +139,14 @@ await test("voyager0 handoff round-trips files over HTTP with sha256 verificatio
         const cwd = workspace.path;
         mkdirSync(join(cwd, ".git/dsp-handoff-env"), { recursive: true });
         writeFileSync(
-            join(cwd, ".git/dsp-handoff-env/TURBO_API"),
-            `TURBO_API='${api}'`,
-        );
-        writeFileSync(
-            join(cwd, ".git/dsp-handoff-env/TURBO_TEAM"),
-            "TURBO_TEAM='fixture-team'",
-        );
-        writeFileSync(
-            join(cwd, ".git/dsp-handoff-env/TURBO_TOKEN"),
-            "TURBO_TOKEN='fixture-token'",
-        );
-        writeFileSync(
-            join(cwd, ".git/dsp-handoff-env/TURBO_REMOTE_CACHE_SIGNATURE_KEY"),
-            "TURBO_REMOTE_CACHE_SIGNATURE_KEY='fixture-signing-key-with-32-bytes'",
+            join(cwd, ".git/dsp-handoff-env/secrets.env"),
+            [
+                `TURBO_API='${api}'`,
+                "TURBO_TEAM='fixture-team'",
+                "TURBO_TOKEN='fixture-token'",
+                "TURBO_REMOTE_CACHE_SIGNATURE_KEY='fixture-signing-key-with-32-bytes'",
+                "UNRELATED_KEY='ignored-value'",
+            ].join("\n"),
         );
         mkdirSync(join(cwd, ".reports/run-1"), { recursive: true });
         writeFileSync(join(cwd, "mimir.json"), '{"project":"dsp"}\n');
@@ -278,13 +273,7 @@ await test("Turbo cache defaults on and fork PRs run without cache OIDC", () => 
             name,
         );
     }
-    for (const step of [
-        "fetch-turbo-cache",
-        "fetch-turbo-cache-team",
-        "fetch-turbo-cache-token",
-        "fetch-turbo-cache-signature",
-        "prepare-turbo-cache",
-    ]) {
+    for (const step of ["fetch-turbo-cache", "prepare-turbo-cache"]) {
         assert.match(
             job("gate"),
             new RegExp(
@@ -293,15 +282,28 @@ await test("Turbo cache defaults on and fork PRs run without cache OIDC", () => 
             ),
         );
     }
-    const keys = [
-        ...job("gate").matchAll(/^ +secret-name: (TURBO_[A-Z_]+)$/gmu),
-    ].map(([, key]) => key);
-    assert.deepEqual(keys.slice(0, 4), [
-        "TURBO_API",
-        "TURBO_TEAM",
-        "TURBO_TOKEN",
-        "TURBO_REMOTE_CACHE_SIGNATURE_KEY",
-    ]);
+    assert.doesNotMatch(workflow, /^ +secret-name:/mu);
+    assert.equal(
+        [...job("gate").matchAll(/uses: Infisical\/secrets-action@/gu)].length,
+        2,
+        "gate-steps uses one pre-test and one post-test Infisical OIDC call",
+    );
+    assert.match(
+        job("gate"),
+        /export-type: file\n {18}file-output-path: \/\.git\/dsp-cache-env\/secrets\.env/u,
+    );
+    assert.match(
+        job("gate"),
+        /export-type: file\n {18}file-output-path: \/\.git\/dsp-handoff-env\/secrets\.env/u,
+    );
+    for (const singleCallJob of ["tree-proof", "browser", "mimir-stage"]) {
+        assert.equal(
+            [...job(singleCallJob).matchAll(/uses: Infisical\/secrets-action@/gu)]
+                .length,
+            1,
+            `${singleCallJob} uses a single Infisical OIDC call`,
+        );
+    }
 });
 
 await test("the opt-in browser build follows the plan and feeds both shard jobs", () => {
@@ -975,14 +977,17 @@ if (turbo) {
     );
     const secrets = join(cwd, ".git/dsp-cache-env");
     mkdirSync(secrets, { recursive: true });
-    for (const [key, value] of Object.entries(values)) {
-        assert.ok(
-            workflow.includes(
-                `secret-name: ${key}\n                  export-type: file\n                  file-output-path: /.git/dsp-cache-env/${key}`,
-            ),
-        );
-        writeFileSync(join(secrets, key), `${key}='${value}'`);
-    }
+    assert.ok(
+        workflow.includes(
+            "export-type: file\n                  file-output-path: /.git/dsp-cache-env/secrets.env",
+        ),
+    );
+    writeFileSync(
+        join(secrets, "secrets.env"),
+        Object.entries(values)
+            .map(([key, value]) => `${key}='${value}'`)
+            .join("\n"),
+    );
     writeFileSync(join(cwd, "bun"), "#!/bin/sh\necho fixture\n", { mode: 0o755 });
     const script = workflow.match(
         /^ {14}run: &run-ci-stage \|\n((?:^ {18}.*\n)+)/mu,
@@ -2032,7 +2037,6 @@ await test("reusable-ci supports bun package-manager alongside pnpm default", ()
     for (const jobName of [
         "plan",
         "browser-shard",
-        "browser",
         "unit-shard",
         "db-shard",
         "db",
@@ -2044,6 +2048,21 @@ await test("reusable-ci supports bun package-manager alongside pnpm default", ()
             `${jobName} includes *setup-bun-node and *cache-bun alongside *setup-bun`,
         );
     }
+    // Browser merge checks out shallow with submodules (needed for pnpm workspace installs)
+    // and only installs Bun when package-manager is bun.
+    const browserJob = workflow.job("browser");
+    assert.match(
+        browserJob,
+        /- name: Check out for browser report merge\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' \}\}\n {14}uses: actions\/checkout@[0-9a-f]{40} # v7\n {14}with:\n {18}submodules: recursive\n {18}fetch-depth: 1\n {18}persist-credentials: false/u,
+    );
+    assert.match(
+        browserJob,
+        /- \*setup-node\n {12}- \*setup-bun-node\n {12}- name: Set up Bun\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' && inputs\.package-manager == 'bun' \}\}\n {14}uses: oven-sh\/setup-bun@[0-9a-f]{40} # v2\n {14}with:\n {18}bun-version: \$\{\{ inputs\.bun-version \}\}\n {18}bun-version-file: \$\{\{ inputs\.bun-version == '' && 'package\.json' \|\| '' \}\}\n {12}- \*cache-bun/u,
+    );
+    assert.match(
+        browserJob,
+        /DSP_CI_AGGREGATE_ONLY: \$\{\{ \(inputs\.browser-selection == 'empty' \|\| \(needs\.browser-shard-cache\.result != 'skipped' && needs\.browser-shard-cache\.result \|\| needs\.browser-shard\.result\) != 'success'\) && 'true' \|\| '' \}\}/u,
+    );
 
     // Frozen installs, uncached tool-mode ci:db, and browser merge dispatch by package-manager.
     for (const [label, jobName, pattern, expectedPnpm, expectedBun] of [
@@ -2141,14 +2160,18 @@ printf '%s|%s\\n' "$*" "\${DSP_CI_TEST_RUNTIME:-}" >> ${JSON.stringify(callsLog)
     const setupCacheEnv = () => {
         const secrets = join(cwd, ".git/dsp-cache-env");
         mkdirSync(secrets, { recursive: true });
-        for (const [key, value] of Object.entries({
-            TURBO_API: "https://cache.example",
-            TURBO_TEAM: "team-fixture",
-            TURBO_TOKEN: "token-fixture",
-            TURBO_REMOTE_CACHE_SIGNATURE_KEY: "fixture-signing-key-with-32-bytes",
-        })) {
-            writeFileSync(join(secrets, key), `${key}='${value}'`);
-        }
+        writeFileSync(
+            join(secrets, "secrets.env"),
+            Object.entries({
+                TURBO_API: "https://cache.example",
+                TURBO_TEAM: "team-fixture",
+                TURBO_TOKEN: "token-fixture",
+                TURBO_REMOTE_CACHE_SIGNATURE_KEY:
+                    "fixture-signing-key-with-32-bytes",
+            })
+                .map(([key, value]) => `${key}='${value}'`)
+                .join("\n"),
+        );
     };
 
     const runStage = (stage, cachedToolMode = "") => {
@@ -2397,4 +2420,143 @@ await test("Resolve Playwright cache key parses bun.lock JSONC under bun without
     );
     const pnpmRes = runScript(pnpmScript, pnpmDir);
     assert.match(pnpmRes.output, /^key=playwright-Linux-ARM64-.+-1\.58\.2$/u);
+});
+
+await test("readVoyagerCredentials parses secrets.env, rejects malformed input, and always cleans up", () => {
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-voyager-env-"));
+    const writeEnv = (name, content) => {
+        const dir = join(workspace.path, name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "secrets.env"), content);
+        return dir;
+    };
+
+    const validDir = writeEnv(
+        "valid",
+        [
+            "TURBO_API='https://cache.example/'",
+            "TURBO_TEAM='team-fixture'",
+            "TURBO_TOKEN='token-fixture'",
+            "TURBO_REMOTE_CACHE_SIGNATURE_KEY='signing-key'",
+            "OTHER_SECRET='ignored'",
+        ].join("\n"),
+    );
+    const masked = [];
+    assert.deepEqual(
+        readVoyagerCredentials(validDir, (value) => masked.push(value)),
+        {
+            api: "https://cache.example",
+            team: "team-fixture",
+            token: "token-fixture",
+        },
+    );
+    assert.deepEqual(masked, [
+        "https://cache.example/",
+        "team-fixture",
+        "token-fixture",
+    ]);
+    assert.equal(existsSync(validDir), false);
+
+    const missingDir = writeEnv(
+        "missing",
+        "TURBO_API='https://cache.example'\nTURBO_TEAM='team-fixture'",
+    );
+    assert.throws(
+        () => readVoyagerCredentials(missingDir),
+        /Missing TURBO_TOKEN handoff setting/u,
+    );
+    assert.equal(existsSync(missingDir), false);
+
+    const dupDir = writeEnv(
+        "dup",
+        [
+            "TURBO_API='https://cache.example'",
+            "TURBO_TEAM='team-fixture'",
+            "TURBO_TOKEN='a'",
+            "TURBO_TOKEN='b'",
+        ].join("\n"),
+    );
+    assert.throws(
+        () => readVoyagerCredentials(dupDir),
+        /Duplicate TURBO_TOKEN handoff setting/u,
+    );
+    assert.equal(existsSync(dupDir), false);
+
+    const malformedDir = writeEnv(
+        "malformed",
+        [
+            "TURBO_API='https://cache.example'",
+            "TURBO_TEAM='team-fixture'",
+            "TURBO_TOKEN='line1",
+            "line2'",
+        ].join("\n"),
+    );
+    assert.throws(
+        () => readVoyagerCredentials(malformedDir),
+        /Could not parse a handoff setting line/u,
+    );
+    assert.equal(existsSync(malformedDir), false);
+
+    const quotedMultilineDir = writeEnv(
+        "quoted-multiline",
+        [
+            "TURBO_API='https://cache.example'",
+            "TURBO_TEAM='team-fixture'",
+            "TURBO_TOKEN='test'",
+            "continuation'",
+        ].join("\n"),
+    );
+    assert.throws(
+        () => readVoyagerCredentials(quotedMultilineDir),
+        /Could not parse a handoff setting line/u,
+    );
+    assert.equal(existsSync(quotedMultilineDir), false);
+
+    // Bash pre-test cache parser also rejects quoted-first-line multiline tokens and removes the file.
+    const workflow = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const rawScript = workflow.match(
+        /^ {14}run: &run-ci-stage \|\n((?:^ {18}.*\n)+)/mu,
+    )?.[1];
+    assert.ok(rawScript);
+    const resolved = rawScript
+        .replace(/^ {18}/gmu, "")
+        .replace(
+            /\$\{\{ (?:inputs\.turbo-remote-cache && )?endsWith\(github\.job, '-cache'\) \}\}/gu,
+            "true",
+        )
+        .replace(
+            /\$\{\{ inputs\.package-manager == 'bun' && inputs\.node-version == '' \}\}/gu,
+            "false",
+        )
+        .replace(/\$\{\{ inputs\.package-manager \}\}/gu, "pnpm")
+        .replace(/\$\{\{ job\.services\.(postgres|redis)\.id \}\}/gu, "");
+    const bashWorkspace = join(workspace.path, "bash-multiline");
+    mkdirSync(join(bashWorkspace, ".git/dsp-cache-env"), { recursive: true });
+    writeFileSync(
+        join(bashWorkspace, ".git/dsp-cache-env/secrets.env"),
+        [
+            "TURBO_API='https://cache.example'",
+            "TURBO_TEAM='team-fixture'",
+            "TURBO_TOKEN='test'",
+            "continuation'",
+            "TURBO_REMOTE_CACHE_SIGNATURE_KEY='fixture-signing-key-with-32-bytes'",
+        ].join("\n"),
+    );
+    const res = spawnSync("bash", ["-eo", "pipefail", "-c", resolved], {
+        cwd: bashWorkspace,
+        env: {
+            ...process.env,
+            GITHUB_WORKSPACE: bashWorkspace,
+            DSP_CI_TEST_STAGE: "gate",
+            RUNNER_OS: "Linux",
+            RUNNER_ARCH: "ARM64",
+        },
+        encoding: "utf8",
+    });
+    assert.equal(res.status, 1);
+    assert.match(res.stdout, /Could not parse a cache setting line/u);
+    assert.equal(existsSync(join(bashWorkspace, ".git/dsp-cache-env")), false);
 });

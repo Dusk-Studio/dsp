@@ -340,7 +340,7 @@ jobs:
               if: ${{ steps.write-proof.outcome == 'success' }}
               shell: bash
               run: mkdir -p -m 700 .git/dsp-handoff-env
-            - name: Fetch voyager0 handoff endpoint
+            - name: Fetch voyager0 handoff credentials
               if: ${{ steps.write-proof.outcome == 'success' }}
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
@@ -351,54 +351,8 @@ jobs:
                   project-slug: turbo-cache
                   env-slug: prod
                   secret-path: /
-                  secret-name: TURBO_API
                   export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_API
-                  include-imports: "false"
-            - name: Fetch voyager0 handoff team
-              if: ${{ steps.write-proof.outcome == 'success' }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TEAM
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
-                  include-imports: "false"
-            - name: Fetch voyager0 handoff token
-              if: ${{ steps.write-proof.outcome == 'success' }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TOKEN
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
-                  include-imports: "false"
-            - name: Fetch voyager0 handoff signature key
-              if: ${{ steps.write-proof.outcome == 'success' }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_REMOTE_CACHE_SIGNATURE_KEY
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_REMOTE_CACHE_SIGNATURE_KEY
+                  file-output-path: /.git/dsp-handoff-env/secrets.env
                   include-imports: "false"
             - name: Cache Mimir results
               id: upload-proof
@@ -470,23 +424,42 @@ jobs:
                   if [[ "$count" == 0 ]]; then
                       exit 0
                   fi
-                  directory="$GITHUB_WORKSPACE/.git/dsp-handoff-env"
+                  file="$GITHUB_WORKSPACE/.git/dsp-handoff-env/secrets.env"
+                  if [[ ! -f "$file" ]]; then
+                      echo "::error::Could not read the handoff settings file."
+                      exit 1
+                  fi
                   declare -A creds
+                  while IFS= read -r line || [[ -n "$line" ]]; do
+                      [[ -n "$line" ]] || continue
+                      if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=\'.*\'$ || "$line" == *$'\r'* ]]; then
+                          echo "::error::Could not parse a handoff setting line."
+                          exit 1
+                      fi
+                      key=${line%%=*}
+                      case "$key" in
+                          TURBO_API|TURBO_TEAM|TURBO_TOKEN|TURBO_REMOTE_CACHE_SIGNATURE_KEY)
+                              prefix="$key='"
+                              if [[ -n "${creds[$key]+x}" ]]; then
+                                  echo "::error::Duplicate $key handoff setting."
+                                  exit 1
+                              fi
+                              value=${line#"$prefix"}
+                              value=${value%"'"}
+                              if [[ -z "$value" ]]; then
+                                  echo "::error::$key must be a nonempty single line."
+                                  exit 1
+                              fi
+                              printf '::add-mask::%s\n' "${value//%/%25}"
+                              creds[$key]=$value
+                              ;;
+                      esac
+                  done < "$file"
                   for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
-                      data=$(<"$directory/$key")
-                      prefix="$key='"
-                      if [[ "$data" != "$prefix"*"'" ]]; then
-                          echo "::error::Could not read the $key handoff setting."
+                      if [[ -z "${creds[$key]:-}" ]]; then
+                          echo "::error::Missing $key handoff setting."
                           exit 1
                       fi
-                      value=${data#"$prefix"}
-                      value=${value%"'"}
-                      if [[ -z "$value" || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
-                          echo "::error::$key must be a nonempty single line."
-                          exit 1
-                      fi
-                      printf '::add-mask::%s\n' "${value//%/%25}"
-                      creds[$key]=$value
                   done
                   artifact_tag=$(SIG_KEY="${creds[TURBO_REMOTE_CACHE_SIGNATURE_KEY]}" python3 - "$zip_path" <<'PY'
                   import hashlib, hmac, os, sys
@@ -642,7 +615,7 @@ jobs:
               shell: bash
               run: mkdir -m 700 .git/dsp-cache-env
             - &fetch-turbo-cache
-              name: Fetch Turbo cache endpoint
+              name: Fetch Turbo cache credentials
               if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
@@ -653,57 +626,8 @@ jobs:
                   project-slug: turbo-cache
                   env-slug: prod
                   secret-path: /
-                  secret-name: TURBO_API
                   export-type: file
-                  file-output-path: /.git/dsp-cache-env/TURBO_API
-                  include-imports: "false"
-            - &fetch-turbo-cache-team
-              name: Fetch Turbo cache team
-              if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TEAM
-                  export-type: file
-                  file-output-path: /.git/dsp-cache-env/TURBO_TEAM
-                  include-imports: "false"
-            - &fetch-turbo-cache-token
-              name: Fetch Turbo cache token
-              if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TOKEN
-                  export-type: file
-                  file-output-path: /.git/dsp-cache-env/TURBO_TOKEN
-                  include-imports: "false"
-            - &fetch-turbo-cache-signature
-              name: Fetch Turbo cache signature key
-              if: ${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_REMOTE_CACHE_SIGNATURE_KEY
-                  export-type: file
-                  file-output-path: /.git/dsp-cache-env/TURBO_REMOTE_CACHE_SIGNATURE_KEY
+                  file-output-path: /.git/dsp-cache-env/secrets.env
                   include-imports: "false"
             - name: Run ci:gate
               id: gate-tests
@@ -715,25 +639,47 @@ jobs:
                   unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
                   directory="$GITHUB_WORKSPACE/.git/dsp-cache-env"
                   if [[ '${{ inputs.turbo-remote-cache && endsWith(github.job, '-cache') }}' == true ]]; then
-                      declare -A credentials
-                      for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
-                          data=$(<"$directory/$key")
-                          prefix="$key='"
-                          if [[ "$data" != "$prefix"*"'" ]]; then
-                              echo "::error::Could not read the $key cache setting."
-                              exit 1
-                          fi
-                          value=${data#"$prefix"}
-                          value=${value%"'"}
-                          if [[ -z "$value" || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
-                              echo "::error::$key must be a nonempty single line."
-                              exit 1
-                          fi
-                          printf '::add-mask::%s\n' "${value//%/%25}"
-                          credentials[$key]=$value
-                          unlink "$directory/$key"
-                      done
+                      file="$directory/secrets.env"
+                      if [[ ! -f "$file" ]]; then
+                          rm -rf "$directory"
+                          echo "::error::Could not read the cache settings file."
+                          exit 1
+                      fi
+                      raw=$(<"$file")
+                      unlink "$file"
                       rmdir "$directory"
+                      declare -A credentials
+                      while IFS= read -r line || [[ -n "$line" ]]; do
+                          [[ -n "$line" ]] || continue
+                          if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=\'.*\'$ || "$line" == *$'\r'* ]]; then
+                              echo "::error::Could not parse a cache setting line."
+                              exit 1
+                          fi
+                          key=${line%%=*}
+                          case "$key" in
+                              TURBO_API|TURBO_TEAM|TURBO_TOKEN|TURBO_REMOTE_CACHE_SIGNATURE_KEY)
+                                  prefix="$key='"
+                                  if [[ -n "${credentials[$key]+x}" ]]; then
+                                      echo "::error::Duplicate $key cache setting."
+                                      exit 1
+                                  fi
+                                  value=${line#"$prefix"}
+                                  value=${value%"'"}
+                                  if [[ -z "$value" ]]; then
+                                      echo "::error::$key must be a nonempty single line."
+                                      exit 1
+                                  fi
+                                  printf '::add-mask::%s\n' "${value//%/%25}"
+                                  credentials[$key]=$value
+                                  ;;
+                          esac
+                      done <<< "$raw"
+                      for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
+                          if [[ -z "${credentials[$key]:-}" ]]; then
+                              echo "::error::Missing $key cache setting."
+                              exit 1
+                          fi
+                      done
                       if (( ${#credentials[TURBO_REMOTE_CACHE_SIGNATURE_KEY]} < 32 )); then
                           echo "::error::Turbo cache signature key must have at least 32 characters."
                           exit 1
@@ -789,8 +735,8 @@ jobs:
               if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
               shell: bash
               run: mkdir -p -m 700 .git/dsp-handoff-env
-            - &fetch-handoff-api
-              name: Fetch voyager0 handoff endpoint
+            - &fetch-handoff-credentials
+              name: Fetch voyager0 handoff credentials
               if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
@@ -801,57 +747,8 @@ jobs:
                   project-slug: turbo-cache
                   env-slug: prod
                   secret-path: /
-                  secret-name: TURBO_API
                   export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_API
-                  include-imports: "false"
-            - &fetch-handoff-team
-              name: Fetch voyager0 handoff team
-              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TEAM
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
-                  include-imports: "false"
-            - &fetch-handoff-token
-              name: Fetch voyager0 handoff token
-              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TOKEN
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
-                  include-imports: "false"
-            - &fetch-handoff-signature
-              name: Fetch voyager0 handoff signature key
-              if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_REMOTE_CACHE_SIGNATURE_KEY
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_REMOTE_CACHE_SIGNATURE_KEY
+                  file-output-path: /.git/dsp-handoff-env/secrets.env
                   include-imports: "false"
             - &upload-mimir-results
               name: Cache Mimir results
@@ -947,9 +844,6 @@ jobs:
                   path: .dsp-browser-plan/
             - *prepare-turbo-cache
             - *fetch-turbo-cache
-            - *fetch-turbo-cache-team
-            - *fetch-turbo-cache-token
-            - *fetch-turbo-cache-signature
             - name: Build and package browser outputs
               id: package
               if: ${{ inputs.browser-build-command != '' }}
@@ -979,25 +873,47 @@ jobs:
                   if [[ '${{ endsWith(github.job, '-cache') }}' == true ]]; then
                       unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
                       directory="$GITHUB_WORKSPACE/.git/dsp-cache-env"
-                      declare -A credentials
-                      for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
-                          data=$(<"$directory/$key")
-                          prefix="$key='"
-                          if [[ "$data" != "$prefix"*"'" ]]; then
-                              echo "::error::Could not read the $key cache setting."
-                              exit 1
-                          fi
-                          value=${data#"$prefix"}
-                          value=${value%"'"}
-                          if [[ -z "$value" || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
-                              echo "::error::$key must be a nonempty single line."
-                              exit 1
-                          fi
-                          printf '::add-mask::%s\n' "${value//%/%25}"
-                          credentials[$key]=$value
-                          unlink "$directory/$key"
-                      done
+                      file="$directory/secrets.env"
+                      if [[ ! -f "$file" ]]; then
+                          rm -rf "$directory"
+                          echo "::error::Could not read the cache settings file."
+                          exit 1
+                      fi
+                      raw=$(<"$file")
+                      unlink "$file"
                       rmdir "$directory"
+                      declare -A credentials
+                      while IFS= read -r line || [[ -n "$line" ]]; do
+                          [[ -n "$line" ]] || continue
+                          if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=\'.*\'$ || "$line" == *$'\r'* ]]; then
+                              echo "::error::Could not parse a cache setting line."
+                              exit 1
+                          fi
+                          key=${line%%=*}
+                          case "$key" in
+                              TURBO_API|TURBO_TEAM|TURBO_TOKEN|TURBO_REMOTE_CACHE_SIGNATURE_KEY)
+                                  prefix="$key='"
+                                  if [[ -n "${credentials[$key]+x}" ]]; then
+                                      echo "::error::Duplicate $key cache setting."
+                                      exit 1
+                                  fi
+                                  value=${line#"$prefix"}
+                                  value=${value%"'"}
+                                  if [[ -z "$value" ]]; then
+                                      echo "::error::$key must be a nonempty single line."
+                                      exit 1
+                                  fi
+                                  printf '::add-mask::%s\n' "${value//%/%25}"
+                                  credentials[$key]=$value
+                                  ;;
+                          esac
+                      done <<< "$raw"
+                      for key in TURBO_API TURBO_TEAM TURBO_TOKEN TURBO_REMOTE_CACHE_SIGNATURE_KEY; do
+                          if [[ -z "${credentials[$key]:-}" ]]; then
+                              echo "::error::Missing $key cache setting."
+                              exit 1
+                          fi
+                      done
                       if (( ${#credentials[TURBO_REMOTE_CACHE_SIGNATURE_KEY]} < 32 )); then
                           echo "::error::Turbo cache signature key must have at least 32 characters."
                           exit 1
@@ -1244,9 +1160,6 @@ jobs:
                   key: ${{ steps.playwright-cache.outputs.key }}
             - *prepare-turbo-cache
             - *fetch-turbo-cache
-            - *fetch-turbo-cache-team
-            - *fetch-turbo-cache-token
-            - *fetch-turbo-cache-signature
             - name: Run ci:browser
               id: shard-tests
               shell: bash
@@ -1266,10 +1179,7 @@ jobs:
                   fi
             - *prepare-mimir-results
             - *prepare-handoff-env
-            - *fetch-handoff-api
-            - *fetch-handoff-team
-            - *fetch-handoff-token
-            - *fetch-handoff-signature
+            - *fetch-handoff-credentials
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1308,7 +1218,7 @@ jobs:
         outputs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
-            DSP_CI_AGGREGATE_ONLY: ${{ inputs.browser-selection == 'empty' && 'true' || '' }}
+            DSP_CI_AGGREGATE_ONLY: ${{ (inputs.browser-selection == 'empty' || (needs.browser-shard-cache.result != 'skipped' && needs.browser-shard-cache.result || needs.browser-shard.result) != 'success') && 'true' || '' }}
             DSP_CI_SHARDS: ${{ needs.tree-proof.outputs.browser-shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: browser-blob
             DSP_CI_TEST_KIND: browser
@@ -1335,8 +1245,8 @@ jobs:
               if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
               shell: bash
               run: mkdir -p -m 700 .git/dsp-handoff-env
-            - &fetch-fanin-handoff-api
-              name: Fetch voyager0 handoff endpoint
+            - &fetch-fanin-handoff
+              name: Fetch voyager0 handoff credentials
               if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
@@ -1347,41 +1257,8 @@ jobs:
                   project-slug: turbo-cache
                   env-slug: prod
                   secret-path: /
-                  secret-name: TURBO_API
                   export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_API
-                  include-imports: "false"
-            - &fetch-fanin-handoff-team
-              name: Fetch voyager0 handoff team
-              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TEAM
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
-                  include-imports: "false"
-            - &fetch-fanin-handoff-token
-              name: Fetch voyager0 handoff token
-              if: ${{ !cancelled() && env.DSP_CI_REPORT_DIR != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TOKEN
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
+                  file-output-path: /.git/dsp-handoff-env/secrets.env
                   include-imports: "false"
             - &restore-shard-handoffs
               name: Restore shard caches
@@ -1392,7 +1269,7 @@ jobs:
               with:
                   script: |
                       const {readVoyagerCredentials, restoreShardHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/dsp-handoffs/scripts/ci-cache.mjs`);
-                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`);
+                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`, (value) => core.setSecret(value));
                       await restoreShardHandoffs({
                           api: process.env.GITHUB_API_URL, token: core.getInput('github-token', {required: true}),
                           repository: process.env.GITHUB_REPOSITORY, runId: context.runId,
@@ -1415,11 +1292,22 @@ jobs:
                   done
                   printf 'DSP_CI_AGGREGATE_ONLY=true\nDSP_CI_BROWSER_ALL_REPLAYED=true\n' >> "$GITHUB_ENV"
                   echo 'All browser shards replayed from cache; skipping checkout and merge.' >> "$GITHUB_STEP_SUMMARY"
-            - *checkout
+            - name: Check out for browser report merge
+              if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  submodules: recursive
+                  fetch-depth: 1
+                  persist-credentials: false
             - *setup-pnpm
             - *setup-node
             - *setup-bun-node
-            - *setup-bun
+            - name: Set up Bun
+              if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' && inputs.package-manager == 'bun' }}
+              uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+              with:
+                  bun-version: ${{ inputs.bun-version }}
+                  bun-version-file: ${{ inputs.bun-version == '' && 'package.json' || '' }}
             - *cache-bun
             - &extract-shard-reports
               name: Require every shard cache
@@ -1521,9 +1409,6 @@ jobs:
             - *cache-bun
             - *prepare-turbo-cache
             - *fetch-turbo-cache
-            - *fetch-turbo-cache-team
-            - *fetch-turbo-cache-token
-            - *fetch-turbo-cache-signature
             - name: Run ci:unit
               id: shard-tests
               shell: bash
@@ -1532,10 +1417,7 @@ jobs:
               run: *run-ci-stage
             - *prepare-mimir-results
             - *prepare-handoff-env
-            - *fetch-handoff-api
-            - *fetch-handoff-team
-            - *fetch-handoff-token
-            - *fetch-handoff-signature
+            - *fetch-handoff-credentials
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1600,9 +1482,7 @@ jobs:
               run: echo 'Restore every planned producer cache.'
             - *checkout-handoff-source
             - *prepare-fanin-handoff-env
-            - *fetch-fanin-handoff-api
-            - *fetch-fanin-handoff-team
-            - *fetch-fanin-handoff-token
+            - *fetch-fanin-handoff
             - *restore-shard-handoffs
             - *extract-shard-reports
             - &summarize-shards
@@ -1681,9 +1561,6 @@ jobs:
             - *cache-bun
             - *prepare-turbo-cache
             - *fetch-turbo-cache
-            - *fetch-turbo-cache-team
-            - *fetch-turbo-cache-token
-            - *fetch-turbo-cache-signature
             - name: Run ci:db
               id: shard-tests
               shell: bash
@@ -1692,10 +1569,7 @@ jobs:
               run: *run-ci-stage
             - *prepare-mimir-results
             - *prepare-handoff-env
-            - *fetch-handoff-api
-            - *fetch-handoff-team
-            - *fetch-handoff-token
-            - *fetch-handoff-signature
+            - *fetch-handoff-credentials
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1778,9 +1652,7 @@ jobs:
             - *download-shard-results
             - *checkout-handoff-source
             - *prepare-fanin-handoff-env
-            - *fetch-fanin-handoff-api
-            - *fetch-fanin-handoff-team
-            - *fetch-fanin-handoff-token
+            - *fetch-fanin-handoff
             - *restore-shard-handoffs
             - *extract-shard-reports
             - *summarize-shards
@@ -1809,9 +1681,6 @@ jobs:
             - *cache-bun
             - *prepare-turbo-cache
             - *fetch-turbo-cache
-            - *fetch-turbo-cache-team
-            - *fetch-turbo-cache-token
-            - *fetch-turbo-cache-signature
             - name: Run ci:db
               id: db-tests
               shell: bash
@@ -1820,10 +1689,7 @@ jobs:
               run: *run-ci-stage
             - *prepare-mimir-results
             - *prepare-handoff-env
-            - *fetch-handoff-api
-            - *fetch-handoff-team
-            - *fetch-handoff-token
-            - *fetch-handoff-signature
+            - *fetch-handoff-credentials
             - *upload-mimir-results
             - *expect-mimir-results
             - *check-pnpm-store
@@ -1955,7 +1821,7 @@ jobs:
             - name: Prepare temporary voyager0 handoff credential files
               shell: bash
               run: mkdir -p -m 700 .git/dsp-handoff-env
-            - name: Fetch voyager0 handoff endpoint
+            - name: Fetch voyager0 handoff credentials
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
               with:
@@ -1965,37 +1831,8 @@ jobs:
                   project-slug: turbo-cache
                   env-slug: prod
                   secret-path: /
-                  secret-name: TURBO_API
                   export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_API
-                  include-imports: "false"
-            - name: Fetch voyager0 handoff team
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TEAM
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TEAM
-                  include-imports: "false"
-            - name: Fetch voyager0 handoff token
-              uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-              timeout-minutes: 1
-              with:
-                  method: oidc
-                  identity-id: ${{ inputs.turbo-cache-identity-id }}
-                  oidc-audience: infisical-ci-cache
-                  project-slug: turbo-cache
-                  env-slug: prod
-                  secret-path: /
-                  secret-name: TURBO_TOKEN
-                  export-type: file
-                  file-output-path: /.git/dsp-handoff-env/TURBO_TOKEN
+                  file-output-path: /.git/dsp-handoff-env/secrets.env
                   include-imports: "false"
             - name: Restore Mimir handoffs from voyager0
               id: stage
@@ -2007,7 +1844,7 @@ jobs:
               with:
                   script: |
                       const {readVoyagerCredentials, restoreMimirHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/dsp-handoffs/scripts/ci-cache.mjs`);
-                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`);
+                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`, (value) => core.setSecret(value));
                       const source = Number(process.env.SOURCE_RUN);
                       const attempt = source ? Number(process.env.SOURCE_ATTEMPT) : Number(process.env.GITHUB_RUN_ATTEMPT);
                       if (source) {
