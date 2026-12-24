@@ -26,7 +26,14 @@ export function voyagerArtifactHash(repository, key) {
         .digest("hex");
 }
 
-export function readVoyagerCredentials(directory) {
+export function readVoyagerCredentials(
+    directory,
+    mask = (value) => {
+        if (process.env.GITHUB_ACTIONS === "true") {
+            process.stdout.write(`::add-mask::${value.replaceAll("%", "%25")}\n`);
+        }
+    },
+) {
     const file = join(directory, "secrets.env");
     let raw;
     try {
@@ -40,21 +47,20 @@ export function readVoyagerCredentials(directory) {
     const credentials = {};
     for (const line of raw.split("\n")) {
         if (!line) continue;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*='.*'$/u.test(line) || line.includes("\r")) {
+            throw new Error("Could not parse a handoff setting line");
+        }
         const eq = line.indexOf("=");
-        if (eq === -1) continue;
         const key = line.slice(0, eq);
         if (!requiredSet.has(key)) continue;
-        const prefix = `${key}='`;
-        if (!line.startsWith(prefix) || !line.endsWith("'")) {
-            throw new Error(`Could not read the ${key} handoff setting`);
-        }
         if (Object.hasOwn(credentials, key)) {
             throw new Error(`Duplicate ${key} handoff setting`);
         }
-        const value = line.slice(prefix.length, -1);
-        if (!value || /[\r\n]/u.test(value)) {
+        const value = line.slice(eq + 2, -1);
+        if (!value) {
             throw new Error(`${key} must be a nonempty single line`);
         }
+        mask(value);
         credentials[key] = value;
     }
     for (const key of required) {

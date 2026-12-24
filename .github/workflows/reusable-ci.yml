@@ -432,21 +432,21 @@ jobs:
                   declare -A creds
                   while IFS= read -r line || [[ -n "$line" ]]; do
                       [[ -n "$line" ]] || continue
+                      if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=\'.*\'$ || "$line" == *$'\r'* ]]; then
+                          echo "::error::Could not parse a handoff setting line."
+                          exit 1
+                      fi
                       key=${line%%=*}
                       case "$key" in
                           TURBO_API|TURBO_TEAM|TURBO_TOKEN|TURBO_REMOTE_CACHE_SIGNATURE_KEY)
                               prefix="$key='"
-                              if [[ "$line" != "$prefix"*"'" ]]; then
-                                  echo "::error::Could not read the $key handoff setting."
-                                  exit 1
-                              fi
                               if [[ -n "${creds[$key]+x}" ]]; then
                                   echo "::error::Duplicate $key handoff setting."
                                   exit 1
                               fi
                               value=${line#"$prefix"}
                               value=${value%"'"}
-                              if [[ -z "$value" || "$value" == *$'\r'* ]]; then
+                              if [[ -z "$value" ]]; then
                                   echo "::error::$key must be a nonempty single line."
                                   exit 1
                               fi
@@ -651,21 +651,21 @@ jobs:
                       declare -A credentials
                       while IFS= read -r line || [[ -n "$line" ]]; do
                           [[ -n "$line" ]] || continue
+                          if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=\'.*\'$ || "$line" == *$'\r'* ]]; then
+                              echo "::error::Could not parse a cache setting line."
+                              exit 1
+                          fi
                           key=${line%%=*}
                           case "$key" in
                               TURBO_API|TURBO_TEAM|TURBO_TOKEN|TURBO_REMOTE_CACHE_SIGNATURE_KEY)
                                   prefix="$key='"
-                                  if [[ "$line" != "$prefix"*"'" ]]; then
-                                      echo "::error::Could not read the $key cache setting."
-                                      exit 1
-                                  fi
                                   if [[ -n "${credentials[$key]+x}" ]]; then
                                       echo "::error::Duplicate $key cache setting."
                                       exit 1
                                   fi
                                   value=${line#"$prefix"}
                                   value=${value%"'"}
-                                  if [[ -z "$value" || "$value" == *$'\r'* ]]; then
+                                  if [[ -z "$value" ]]; then
                                       echo "::error::$key must be a nonempty single line."
                                       exit 1
                                   fi
@@ -885,21 +885,21 @@ jobs:
                       declare -A credentials
                       while IFS= read -r line || [[ -n "$line" ]]; do
                           [[ -n "$line" ]] || continue
+                          if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*=\'.*\'$ || "$line" == *$'\r'* ]]; then
+                              echo "::error::Could not parse a cache setting line."
+                              exit 1
+                          fi
                           key=${line%%=*}
                           case "$key" in
                               TURBO_API|TURBO_TEAM|TURBO_TOKEN|TURBO_REMOTE_CACHE_SIGNATURE_KEY)
                                   prefix="$key='"
-                                  if [[ "$line" != "$prefix"*"'" ]]; then
-                                      echo "::error::Could not read the $key cache setting."
-                                      exit 1
-                                  fi
                                   if [[ -n "${credentials[$key]+x}" ]]; then
                                       echo "::error::Duplicate $key cache setting."
                                       exit 1
                                   fi
                                   value=${line#"$prefix"}
                                   value=${value%"'"}
-                                  if [[ -z "$value" || "$value" == *$'\r'* ]]; then
+                                  if [[ -z "$value" ]]; then
                                       echo "::error::$key must be a nonempty single line."
                                       exit 1
                                   fi
@@ -1269,7 +1269,7 @@ jobs:
               with:
                   script: |
                       const {readVoyagerCredentials, restoreShardHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/dsp-handoffs/scripts/ci-cache.mjs`);
-                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`);
+                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`, (value) => core.setSecret(value));
                       await restoreShardHandoffs({
                           api: process.env.GITHUB_API_URL, token: core.getInput('github-token', {required: true}),
                           repository: process.env.GITHUB_REPOSITORY, runId: context.runId,
@@ -1844,7 +1844,7 @@ jobs:
               with:
                   script: |
                       const {readVoyagerCredentials, restoreMimirHandoffs} = await import(`${process.env.GITHUB_WORKSPACE}/dsp-handoffs/scripts/ci-cache.mjs`);
-                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`);
+                      const voyager = readVoyagerCredentials(`${process.env.GITHUB_WORKSPACE}/.git/dsp-handoff-env`, (value) => core.setSecret(value));
                       const source = Number(process.env.SOURCE_RUN);
                       const attempt = source ? Number(process.env.SOURCE_ATTEMPT) : Number(process.env.GITHUB_RUN_ATTEMPT);
                       if (source) {

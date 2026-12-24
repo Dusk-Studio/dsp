@@ -2441,11 +2441,20 @@ await test("readVoyagerCredentials parses secrets.env, rejects malformed input, 
             "OTHER_SECRET='ignored'",
         ].join("\n"),
     );
-    assert.deepEqual(readVoyagerCredentials(validDir), {
-        api: "https://cache.example",
-        team: "team-fixture",
-        token: "token-fixture",
-    });
+    const masked = [];
+    assert.deepEqual(
+        readVoyagerCredentials(validDir, (value) => masked.push(value)),
+        {
+            api: "https://cache.example",
+            team: "team-fixture",
+            token: "token-fixture",
+        },
+    );
+    assert.deepEqual(masked, [
+        "https://cache.example/",
+        "team-fixture",
+        "token-fixture",
+    ]);
     assert.equal(existsSync(validDir), false);
 
     const missingDir = writeEnv(
@@ -2484,7 +2493,70 @@ await test("readVoyagerCredentials parses secrets.env, rejects malformed input, 
     );
     assert.throws(
         () => readVoyagerCredentials(malformedDir),
-        /Could not read the TURBO_TOKEN handoff setting/u,
+        /Could not parse a handoff setting line/u,
     );
     assert.equal(existsSync(malformedDir), false);
+
+    const quotedMultilineDir = writeEnv(
+        "quoted-multiline",
+        [
+            "TURBO_API='https://cache.example'",
+            "TURBO_TEAM='team-fixture'",
+            "TURBO_TOKEN='test'",
+            "continuation'",
+        ].join("\n"),
+    );
+    assert.throws(
+        () => readVoyagerCredentials(quotedMultilineDir),
+        /Could not parse a handoff setting line/u,
+    );
+    assert.equal(existsSync(quotedMultilineDir), false);
+
+    // Bash pre-test cache parser also rejects quoted-first-line multiline tokens and removes the file.
+    const workflow = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    const rawScript = workflow.match(
+        /^ {14}run: &run-ci-stage \|\n((?:^ {18}.*\n)+)/mu,
+    )?.[1];
+    assert.ok(rawScript);
+    const resolved = rawScript
+        .replace(/^ {18}/gmu, "")
+        .replace(
+            /\$\{\{ (?:inputs\.turbo-remote-cache && )?endsWith\(github\.job, '-cache'\) \}\}/gu,
+            "true",
+        )
+        .replace(
+            /\$\{\{ inputs\.package-manager == 'bun' && inputs\.node-version == '' \}\}/gu,
+            "false",
+        )
+        .replace(/\$\{\{ inputs\.package-manager \}\}/gu, "pnpm")
+        .replace(/\$\{\{ job\.services\.(postgres|redis)\.id \}\}/gu, "");
+    const bashWorkspace = join(workspace.path, "bash-multiline");
+    mkdirSync(join(bashWorkspace, ".git/dsp-cache-env"), { recursive: true });
+    writeFileSync(
+        join(bashWorkspace, ".git/dsp-cache-env/secrets.env"),
+        [
+            "TURBO_API='https://cache.example'",
+            "TURBO_TEAM='team-fixture'",
+            "TURBO_TOKEN='test'",
+            "continuation'",
+            "TURBO_REMOTE_CACHE_SIGNATURE_KEY='fixture-signing-key-with-32-bytes'",
+        ].join("\n"),
+    );
+    const res = spawnSync("bash", ["-eo", "pipefail", "-c", resolved], {
+        cwd: bashWorkspace,
+        env: {
+            ...process.env,
+            GITHUB_WORKSPACE: bashWorkspace,
+            DSP_CI_TEST_STAGE: "gate",
+            RUNNER_OS: "Linux",
+            RUNNER_ARCH: "ARM64",
+        },
+        encoding: "utf8",
+    });
+    assert.equal(res.status, 1);
+    assert.match(res.stdout, /Could not parse a cache setting line/u);
+    assert.equal(existsSync(join(bashWorkspace, ".git/dsp-cache-env")), false);
 });
