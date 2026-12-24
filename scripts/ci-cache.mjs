@@ -9,7 +9,6 @@ import {
     readdirSync,
     readFileSync,
     rmSync,
-    unlinkSync,
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,22 +27,41 @@ export function voyagerArtifactHash(repository, key) {
 }
 
 export function readVoyagerCredentials(directory) {
+    const file = join(directory, "secrets.env");
+    let raw;
+    try {
+        raw = readFileSync(file, "utf8");
+    } finally {
+        rmSync(file, { force: true });
+        rmSync(directory, { recursive: true, force: true });
+    }
+    const required = ["TURBO_API", "TURBO_TEAM", "TURBO_TOKEN"];
+    const requiredSet = new Set(required);
     const credentials = {};
-    for (const key of ["TURBO_API", "TURBO_TEAM", "TURBO_TOKEN"]) {
-        const file = join(directory, key);
-        const data = readFileSync(file, "utf8");
+    for (const line of raw.split("\n")) {
+        if (!line) continue;
+        const eq = line.indexOf("=");
+        if (eq === -1) continue;
+        const key = line.slice(0, eq);
+        if (!requiredSet.has(key)) continue;
         const prefix = `${key}='`;
-        if (!data.startsWith(prefix) || !data.endsWith("'")) {
+        if (!line.startsWith(prefix) || !line.endsWith("'")) {
             throw new Error(`Could not read the ${key} handoff setting`);
         }
-        const value = data.slice(prefix.length, -1);
+        if (Object.hasOwn(credentials, key)) {
+            throw new Error(`Duplicate ${key} handoff setting`);
+        }
+        const value = line.slice(prefix.length, -1);
         if (!value || /[\r\n]/u.test(value)) {
             throw new Error(`${key} must be a nonempty single line`);
         }
         credentials[key] = value;
-        unlinkSync(file);
     }
-    rmSync(directory, { recursive: true, force: true });
+    for (const key of required) {
+        if (!credentials[key]) {
+            throw new Error(`Missing ${key} handoff setting`);
+        }
+    }
     return {
         api: credentials.TURBO_API.replace(/\/+$/u, ""),
         team: credentials.TURBO_TEAM,
