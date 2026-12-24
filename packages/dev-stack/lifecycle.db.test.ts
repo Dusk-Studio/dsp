@@ -45,10 +45,12 @@ it("runs two lanes through the CLI, isolates ports, seeded databases and Redis, 
         throw new Error("Run with heim env run dusk-shared/dev");
     const target = new URL(databaseUrl);
     if (
-        target.host !== "localhost:5432" ||
+        (target.host !== "localhost:5432" && target.host !== "127.0.0.1:5432") ||
         target.pathname !== "/dusk_shared_test"
     )
-        throw new Error("Self-test requires dusk_shared_test on localhost:5432");
+        throw new Error(
+            "Self-test requires dusk_shared_test on localhost:5432 or 127.0.0.1:5432",
+        );
     const base = await mkdtemp(join(tmpdir(), "dsp-dev-test-"));
     const roots = [join(base, "one"), join(base, "two")];
     const pgModule = fileURLToPath(import.meta.resolve("pg"));
