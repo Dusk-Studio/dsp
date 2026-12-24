@@ -64,6 +64,10 @@ on:
             browser-build-paths:
                 description: Newline-delimited caller-relative files and directories to share with browser shards
                 type: string
+            browser-merge-command:
+                description: Optional lightweight Bash command that merges browser reports without package-manager setup or submodules
+                type: string
+                default: ""
             db-shards:
                 description: Number of database test shards
                 type: number
@@ -111,7 +115,7 @@ env:
     PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: "false"
     CI_TREE_PROOF_REQUESTED: ${{ inputs.main-tree-skip && !inputs.tool-mode && github.event_name == 'pull_request' && !github.event.pull_request.draft && '1' || '' }}
     TEST_DB_DISPOSABLE: ${{ inputs.postgres && '1' || '' }}
-    TEST_DATABASE_URL: ${{ inputs.postgres && 'postgresql://ci:ci-local-only@localhost:5432/ci_test' || '' }}
+    TEST_DATABASE_URL: ${{ inputs.postgres && 'postgresql://ci:ci-local-only@127.0.0.1:5432/ci_test' || '' }}
     REDIS_URL: ${{ inputs.postgres && 'redis://127.0.0.1:6379/1' || '' }}
 
 permissions:
@@ -1308,7 +1312,7 @@ jobs:
         outputs:
             tested-commit: ${{ steps.proof-eligibility.outputs.commit }}
         env:
-            DSP_CI_AGGREGATE_ONLY: ${{ inputs.browser-selection == 'empty' && 'true' || '' }}
+            DSP_CI_AGGREGATE_ONLY: ${{ (inputs.browser-selection == 'empty' || inputs.browser-merge-command != '') && 'true' || '' }}
             DSP_CI_SHARDS: ${{ needs.tree-proof.outputs.browser-shards || '[]' }}
             DSP_CI_ARTIFACT_PREFIX: browser-blob
             DSP_CI_TEST_KIND: browser
@@ -1415,6 +1419,12 @@ jobs:
                   done
                   printf 'DSP_CI_AGGREGATE_ONLY=true\nDSP_CI_BROWSER_ALL_REPLAYED=true\n' >> "$GITHUB_ENV"
                   echo 'All browser shards replayed from cache; skipping checkout and merge.' >> "$GITHUB_STEP_SUMMARY"
+            - name: Check out caller for lightweight browser merge
+              if: ${{ inputs.browser-merge-command != '' && env.DSP_CI_REPORT_DIR != '' && env.DSP_CI_BROWSER_ALL_REPLAYED != 'true' && env.DSP_CI_SHARD_RESULT == 'success' }}
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  fetch-depth: 1
+                  persist-credentials: false
             - *checkout
             - *setup-pnpm
             - *setup-node
@@ -1467,8 +1477,18 @@ jobs:
                   printf '\n%s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
                   exit 1
             - name: Merge browser reports
-              run: ${{ inputs.package-manager == 'bun' && 'bun run ci:browser:merge' || 'pnpm ci:browser:merge' }}
               if: ${{ success() && env.DSP_CI_SHARD_RESULT == 'success' && env.DSP_CI_REPORT_DIR != '' && env.DSP_CI_BROWSER_ALL_REPLAYED != 'true' }}
+              shell: bash
+              env:
+                  MERGE_COMMAND: ${{ inputs.browser-merge-command }}
+              run: |
+                  if [[ -n "$MERGE_COMMAND" ]]; then
+                      exec bash -eo pipefail -c "$MERGE_COMMAND"
+                  fi
+                  if [[ '${{ inputs.package-manager }}' == bun ]]; then
+                      exec bun run ci:browser:merge
+                  fi
+                  exec pnpm ci:browser:merge
             - &require-tested-shards
               name: Confirm every shard ran tests
               id: proof-eligibility

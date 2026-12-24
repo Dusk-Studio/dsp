@@ -344,7 +344,8 @@ if (job === "browser") {
         const database = new URL(process.env.TEST_DATABASE_URL);
         if (
             database.protocol !== "postgresql:" ||
-            database.host !== "localhost:5432" ||
+            (database.host !== "localhost:5432" &&
+                database.host !== "127.0.0.1:5432") ||
             database.pathname !== "/ci_test"
         ) {
             throw new Error("DSP requires the disposable CI Postgres service");
