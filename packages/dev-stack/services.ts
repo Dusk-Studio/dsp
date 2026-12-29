@@ -159,7 +159,9 @@ async function stopDaemon(
             throw new Error("Local services refused an unrelated PID in " + file);
         process.kill(pid, signal);
         for (let attempt = 0; ; attempt++) {
-            process.kill(pid, 0);
+            // Signal zero certifies that a corpse still has a number. Postgres can stop before PID 1 buries it.
+            const status = await readFile(proc + "/status", "utf8");
+            if (/^State:\s+Z/m.test(status)) break;
             if (attempt >= 100)
                 throw new Error("Local services timed out stopping " + command);
             await setTimeout(100);

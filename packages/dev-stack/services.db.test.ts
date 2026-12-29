@@ -1,4 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
     existsSync,
     mkdirSync,
@@ -123,7 +124,7 @@ it.skipIf(!local)(
             execFileSync(process.execPath, [cli, "stop-services"], options);
             for (const record of records) {
                 const pid = Number(record.split("\n")[0]);
-                expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+                expect(existsSync(`/proc/${pid}/exe`)).toBe(false);
             }
             for (const file of files) expect(existsSync(file)).toBe(false);
 
@@ -153,4 +154,33 @@ it("refuses a Valkey PID reused by another process in the same directory", () =>
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("refused an unrelated PID");
     expect(process.kill(child.pid, 0)).toBe(true);
+});
+
+it("clears both pidfiles when Valkey exits before its parent collects the paperwork", async () => {
+    using cache = mkdtempDisposableSync(join(tmpdir(), "dsp-zombie-"));
+    const directory = join(cache.path, "dsp-dev", "services");
+    mkdirSync(join(directory, "postgres"), { recursive: true });
+    const valkey = join(directory, "valkey.pid");
+    const postgres = join(directory, "postgres/postmaster.pid");
+    using child = spawn(
+        process.execPath,
+        [
+            "-e",
+            `require("node:fs").writeFileSync("/proc/self/comm", "valkey-server");
+             setInterval(() => {}, 30000);
+             console.log("ready");`,
+        ],
+        { cwd: directory },
+    );
+    await once(child.stdout, "data");
+    writeFileSync(valkey, String(child.pid));
+    writeFileSync(postgres, "2147483647");
+    // A synchronous parent can't reap its child until the very command waiting for it returns.
+    const result = spawnSync(process.execPath, [cli, "stop-services"], {
+        env: { ...process.env, XDG_CACHE_HOME: cache.path },
+        encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(valkey)).toBe(false);
+    expect(existsSync(postgres)).toBe(false);
 });
