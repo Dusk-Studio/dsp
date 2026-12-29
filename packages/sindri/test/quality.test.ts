@@ -900,7 +900,7 @@ test("runs sindri quality under Bun without node or pnpm on PATH", () => {
         diagnostics: [],
         commandViolations: [],
         toolFailures: [],
-        checks: ["oxfmt", "oxlint", "knip"],
+        checks: ["oxfmt", "oxlint", "knip", "sindri"],
     });
 
     repo.write(

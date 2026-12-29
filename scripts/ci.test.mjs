@@ -513,12 +513,15 @@ function browserBuildWorkflow() {
 await test("browser merge requires successful setup and shards", () => {
     const browser = browserBuildWorkflow().job("browser");
     const merge = browser.match(
-        /- name: Merge browser reports\n +run: \$\{\{ inputs\.package-manager == 'bun' && 'bun run ci:browser:merge' \|\| 'pnpm ci:browser:merge' \}\}\n +if: \$\{\{ (.*) \}\}/u,
+        /- name: Merge browser reports\n +if: \$\{\{ (.*) \}\}/u,
     )?.[1];
     const verdict = browser.match(
         /- name: Require every browser shard to pass\n +if: \$\{\{ (.*) \}\}/u,
     )?.[1];
-    assert.ok(merge && verdict);
+    const checkout = browser.match(
+        /- name: Check out for browser report merge\n +if: \$\{\{ (.*) \}\}/u,
+    )?.[1];
+    assert.ok(merge && verdict && checkout);
     for (const [setup, result, dir, replayed, shouldMerge, shouldFail] of [
         [false, "failure", "reports", false, false, true],
         [false, "success", "reports", false, false, false],
@@ -537,6 +540,7 @@ await test("browser merge requires successful setup and shards", () => {
                 DSP_CI_BROWSER_ALL_REPLAYED: String(replayed),
             },
         };
+        assert.equal(setup && runInNewContext(checkout, context), shouldMerge);
         assert.equal(runInNewContext(verdict, context), shouldFail);
         assert.equal(runInNewContext(merge, context), shouldMerge);
     }
@@ -772,6 +776,31 @@ await test("PR cache routing, skipped shards and rejected push proofs", () => {
         "true",
         "browser skips checkout when browser-selection is empty on push",
     );
+    for (const [cached, plain, command, expected] of [
+        ["skipped", "success", "", ""],
+        ["success", "skipped", "", ""],
+        ["skipped", "failure", "", "true"],
+        ["failure", "skipped", "", "true"],
+        ["success", "skipped", "node merge.mjs", "true"],
+    ]) {
+        assert.equal(
+            evaluate(
+                "browser",
+                "DSP_CI_AGGREGATE_ONLY",
+                {
+                    ...inputs,
+                    "browser-selection": "selected",
+                    "browser-merge-command": command,
+                },
+                {
+                    ...needs,
+                    "browser-shard-cache": { result: cached },
+                    "browser-shard": { result: plain },
+                },
+            ),
+            expected,
+        );
+    }
     assert.equal(evaluate("db", "if", inputs, needs), true, "db");
     assert.equal(
         evaluate("db", "DSP_CI_REPORT_DIR", inputs, needs),
@@ -2053,18 +2082,8 @@ await test("reusable-ci supports bun package-manager alongside pnpm default", ()
     const browserJob = workflow.job("browser");
     assert.match(
         browserJob,
-        /- name: Check out for browser report merge\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' \}\}\n {14}uses: actions\/checkout@[0-9a-f]{40} # v7\n {14}with:\n {18}submodules: recursive\n {18}fetch-depth: 1\n {18}persist-credentials: false/u,
-    );
-    assert.match(
-        browserJob,
         /- \*setup-node\n {12}- \*setup-bun-node\n {12}- name: Set up Bun\n {14}if: \$\{\{ env\.DSP_CI_AGGREGATE_ONLY != 'true' && inputs\.package-manager == 'bun' \}\}\n {14}uses: oven-sh\/setup-bun@[0-9a-f]{40} # v2\n {14}with:\n {18}bun-version: \$\{\{ inputs\.bun-version \}\}\n {18}bun-version-file: \$\{\{ inputs\.bun-version == '' && 'package\.json' \|\| '' \}\}\n {12}- \*cache-bun/u,
     );
-    assert.match(
-        browserJob,
-        /DSP_CI_AGGREGATE_ONLY: \$\{\{ \(inputs\.browser-selection == 'empty' \|\| \(needs\.browser-shard-cache\.result != 'skipped' && needs\.browser-shard-cache\.result \|\| needs\.browser-shard\.result\) != 'success'\) && 'true' \|\| '' \}\}/u,
-    );
-
-    // Frozen installs, uncached tool-mode ci:db, and browser merge dispatch by package-manager.
     for (const [label, jobName, pattern, expectedPnpm, expectedBun] of [
         [
             "tool-mode install",
@@ -2086,13 +2105,6 @@ await test("reusable-ci supports bun package-manager alongside pnpm default", ()
             /- name: Install dependencies\n {14}run: \$\{\{ (.*) \}\}/u,
             "pnpm install --frozen-lockfile",
             "bun install --frozen-lockfile",
-        ],
-        [
-            "browser merge",
-            "browser",
-            /- name: Merge browser reports\n {14}run: \$\{\{ (.*) \}\}/u,
-            "pnpm ci:browser:merge",
-            "bun run ci:browser:merge",
         ],
     ]) {
         const expr = workflow.job(jobName).match(pattern)?.[1];
@@ -2641,4 +2653,77 @@ await test("prepare rejects local paths in PR text and commits without echoing t
             assert.ok(!errors[0].includes(leak));
         }
     }
+});
+
+await test("reusable-ci pins TEST_DATABASE_URL to IPv4 127.0.0.1:5432", () => {
+    const source = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    assert.match(
+        source,
+        /TEST_DATABASE_URL: \$\{\{ inputs\.postgres && 'postgresql:\/\/ci:ci-local-only@127\.0\.0\.1:5432\/ci_test' \|\| '' \}\}/u,
+    );
+    assert.doesNotMatch(source, /@localhost:5432/u);
+});
+
+await test("browser-merge-command skips package-manager setup and submodules and runs custom merge command", () => {
+    const source = readFileSync(
+        new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
+        "utf8",
+    );
+    assert.match(
+        source,
+        /^ {12}browser-merge-command:\n {16}description: Optional lightweight Bash command that merges browser reports without package-manager setup or submodules\n {16}type: string\n {16}default: ""$/mu,
+    );
+
+    const workflow = browserBuildWorkflow();
+    const browser = workflow.job("browser");
+
+    const submodules = browser.match(/submodules: \$\{\{ (.*) \}\}/u)?.[1];
+    assert.ok(submodules);
+    for (const [command, expected] of [
+        ["", "recursive"],
+        ["node merge.mjs", "false"],
+    ]) {
+        assert.equal(
+            runInNewContext(
+                submodules.replace("inputs.browser-merge-command", "command"),
+                { command },
+            ),
+            expected,
+        );
+    }
+    assert.match(browser, /fetch-depth: 1\n +persist-credentials: false/u);
+
+    const mergeScript = workflow.script("browser", "Merge browser reports");
+    using workspace = mkdtempDisposableSync(join(tmpdir(), "dsp-browser-merge-"));
+    const bin = join(workspace.path, "bin");
+    mkdirSync(bin);
+    for (const tool of ["pnpm", "bun"]) {
+        const path = join(bin, tool);
+        writeFileSync(path, `#!/usr/bin/env bash\necho "${tool}:$*"\n`);
+        chmodSync(path, 0o755);
+    }
+    const runMerge = (packageManager, mergeCommand, expectedStatus = 0) => {
+        const script = mergeScript.replace(
+            /\$\{\{ inputs\.package-manager \}\}/gu,
+            packageManager,
+        );
+        const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+            env: {
+                ...process.env,
+                PATH: `${bin}:${process.env.PATH}`,
+                MERGE_COMMAND: mergeCommand,
+            },
+            encoding: "utf8",
+        });
+        assert.equal(result.status, expectedStatus, result.stderr);
+        return result.stdout.trim();
+    };
+    runMerge("bun", "exit 17", 17);
+    assert.equal(runMerge("pnpm", "echo custom-merge-ran"), "custom-merge-ran");
+    assert.equal(runMerge("bun", "echo custom-merge-ran"), "custom-merge-ran");
+    assert.equal(runMerge("pnpm", ""), "pnpm:ci:browser:merge");
+    assert.equal(runMerge("bun", ""), "bun:run ci:browser:merge");
 });

@@ -13,10 +13,12 @@ export default async function setup() {
     const testUrl = new URL(target.url);
     if (
         target.database !== "dusk_shared_test" ||
-        testUrl.hostname !== "localhost" ||
+        (testUrl.hostname !== "localhost" && testUrl.hostname !== "127.0.0.1") ||
         testUrl.port !== "5432"
     )
-        throw new Error("Self-tests require dusk_shared_test on localhost:5432");
+        throw new Error(
+            "Self-tests require dusk_shared_test on localhost:5432 or 127.0.0.1:5432",
+        );
 
     const maintenance = new URL(target.url);
     maintenance.pathname = "/postgres";
