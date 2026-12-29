@@ -68,3 +68,28 @@ export const selectFiles = Effect.fnUntraced(function* (
     );
     return working.files.filter((file) => selected.has(file));
 });
+
+export const branchBase = Effect.fnUntraced(function* (root: string) {
+    const actions = process.env.GITHUB_ACTIONS === "true";
+    if (!actions) {
+        const merge = yield* runCommand(
+            "git",
+            ["merge-base", "HEAD", "origin/main"],
+            { cwd: root },
+        );
+        if (merge.code === 0) return merge.stdout.trim();
+    }
+    const parent = yield* runCommand(
+        "git",
+        ["rev-parse", "--verify", "--quiet", "HEAD^1"],
+        { cwd: root },
+    );
+    if (parent.code === 0) return "HEAD^1";
+    if (!actions) return "HEAD";
+    if (process.env.TURBO_SCM_BASE) return process.env.TURBO_SCM_BASE;
+    return yield* Effect.fail(
+        new Error(
+            "Fetch the first parent or set TURBO_SCM_BASE to a fetched commit",
+        ),
+    );
+});

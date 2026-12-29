@@ -20,10 +20,11 @@ const exceptionPath = configText.check(
 );
 const exception = Schema.Struct({
     rule: configText.check(
-        Schema.makeFilter(
-            (rule) =>
-                rule !== "sindri/owner-cycle" ||
-                "use .sindri-owner-cycles for exact cyclic imports",
+        Schema.makeFilter((rule) =>
+            rule === "sindri/local-path"
+                ? "use quality.localPathExceptions for path fixtures"
+                : rule !== "sindri/owner-cycle" ||
+                  "use .sindri-owner-cycles for exact cyclic imports",
         ),
     ),
     files: Schema.Record(
@@ -57,6 +58,7 @@ export const qualityConfigSchema = Schema.Struct({
             }),
         ),
     ),
+    localPathExceptions: Schema.optionalKey(Schema.Array(exceptionPath)),
     exceptions: Schema.optionalKey(Schema.Array(exception)),
 });
 

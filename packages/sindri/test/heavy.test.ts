@@ -333,7 +333,7 @@ test("quality holds its slot throughout configured commands", async () => {
     );
     writeFileSync(
         join(root, "sindri.config.ts"),
-        `export default ${JSON.stringify({ project: { name: "fixture" }, quality: { commands: [{ name: "hold", command: [process.execPath, "-e", script] }] } })};`,
+        `export default ${JSON.stringify({ project: { name: "fixture" }, quality: { commands: [{ name: "hold", command: ["node", "-e", script] }] } })};`,
     );
     expect(spawnSync("git", ["init", "--quiet"], { cwd: root }).status).toBe(0);
     expect(spawnSync("git", ["add", "."], { cwd: root }).status).toBe(0);
