@@ -62,6 +62,14 @@ CI can call `changedPlan()` alone. Before installation, import the mounted
 `ignore(file)`, `fullWorkspace(file)` and `fullPackage(file)` predicates
 for product-specific paths. Markdown and docs always drop out first.
 
+In a mixed workspace, the stock `dsp-changed` CLI can skip a change confined
+to `native/src/lib.rs`. Pass the same product policy to `changedPlan` in CI
+and `checkChanged` in a local script. For Rust sources, start with
+`{ fullWorkspace: (file) => file.endsWith(".rs") }`. Include the product's
+manifests, lockfiles and other build inputs in that predicate too. A full
+local run calls the root `quality` and `test:unit` scripts by default.
+Those scripts must run the native checks.
+
 A plan with `full: true` means every suite runs without selection. Otherwise
 `files` contains relevant paths, `packages` holds workspace names and relative
 paths, `root` marks a root consumer, and `base` is the comparison SHA.
