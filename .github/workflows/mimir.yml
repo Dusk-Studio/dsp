@@ -24,4 +24,3 @@ jobs:
             runner: blacksmith-4vcpu-ubuntu-2404-arm
             postgres: false
             mimir-run-id: ${{ github.event.workflow_run.id }}
-            mimir-url: ${{ vars.MIMIR_URL }}

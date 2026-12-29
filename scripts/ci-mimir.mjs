@@ -13,6 +13,8 @@ import {
     restoredMimirEntry,
 } from "./ci-cache.mjs";
 
+export const mimirIngestOrigin = "https://mimir.infuturistic.com";
+
 const decodeConfig = Schema.decodeUnknownSync(
     Schema.fromJsonString(mimirConfig),
     { onExcessProperty: "error" },
@@ -227,7 +229,7 @@ if (import.meta.main) {
             },
             destination: {
                 apiKey: process.env.MIMIR_API_KEY,
-                url: "https://mimir.emetaline.com",
+                url: mimirIngestOrigin,
             },
             dspPin: process.env.DSP_PIN,
         });

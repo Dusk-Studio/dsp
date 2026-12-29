@@ -28,7 +28,7 @@ import {
     restoreVoyagerHandoff,
     voyagerArtifactHash,
 } from "./ci-cache.mjs";
-import { submitMimirRun } from "./ci-mimir.mjs";
+import { mimirIngestOrigin, submitMimirRun } from "./ci-mimir.mjs";
 
 const ciScript = new URL("ci.mjs", import.meta.url);
 const passingResult = {
@@ -1267,7 +1267,7 @@ await test("ci-turbo rejects write-only cache mode", () => {
     assert.match(result.stderr, /Invalid DSP_TURBO_CACHE mode/u);
 });
 
-await test("the split submission validates its trusted source before fetching credentials", () => {
+await test("Mimir checks the workflow source and ingest origin before fetching the key", () => {
     const workflow = readFileSync(
         new URL("../.github/workflows/submit-mimir.yml", import.meta.url),
         "utf8",
@@ -1277,9 +1277,16 @@ await test("the split submission validates its trusted source before fetching cr
     );
     assert.ok(validation);
     assert.ok(validation.index < workflow.indexOf("Fetch Mimir ingest key"));
-    for (const [repository, expected] of [
-        ["Dusk-Studio/dsp", 0],
-        ["someone-else/dsp", 1],
+    const origin = "https://mimir.infuturistic.com";
+    assert.equal(mimirIngestOrigin, origin);
+    for (const [repository, url, expected] of [
+        ["Dusk-Studio/dsp", "", 0],
+        ["Dusk-Studio/dsp", origin, 0],
+        ["Dusk-Studio/dsp", `${origin}/`, 0],
+        ["Dusk-Studio/dsp", "https://mimir.emetaline.com", 1],
+        ["Dusk-Studio/dsp", `${origin}.example.org`, 1],
+        ["Dusk-Studio/dsp", `${origin}/path`, 1],
+        ["someone-else/dsp", origin, 1],
     ]) {
         const result = spawnSync(
             "bash",
@@ -1289,7 +1296,7 @@ await test("the split submission validates its trusted source before fetching cr
                     ...process.env,
                     DSP_REPOSITORY: repository,
                     DSP_SHA: "a".repeat(40),
-                    MIMIR_URL: "",
+                    MIMIR_URL: url,
                 },
                 encoding: "utf8",
             },
