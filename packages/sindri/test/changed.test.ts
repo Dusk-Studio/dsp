@@ -132,16 +132,14 @@ function fixture(format = false, rootConsumer = false) {
     );
     const base = git("rev-parse", "HEAD");
     git("update-ref", "refs/remotes/origin/main", base);
-    function plan(extra: NodeJS.ProcessEnv = {}): ChangedPlan {
+    function plan(extra: NodeJS.ProcessEnv = {}, policy = ""): ChangedPlan {
         return JSON.parse(
             execFileSync(
                 "node",
                 [
                     "--input-type=module",
                     "-e",
-                    'import {changedPlan} from "' +
-                        moduleUrl +
-                        '"; console.log(JSON.stringify(changedPlan()))',
+                    `import {changedPlan} from "${moduleUrl}"; console.log(JSON.stringify(changedPlan(${policy})))`,
                 ],
                 { cwd, env: { ...env, ...extra }, encoding: "utf8" },
             ),
@@ -245,6 +243,16 @@ test("skips docs, includes untracked tests and widens for dependency changes", (
     });
     write("pnpm-lock.yaml");
     expect(plan()).toEqual({ full: true });
+});
+
+test("fullWorkspace opts native sources into full checks and leaves the examples in docs alone", () => {
+    const { write, plan } = fixture();
+    const policy = '{ fullWorkspace: file => file.endsWith(".rs") }';
+    write("docs/example.rs");
+    expect(plan({}, policy)).toMatchObject({ full: false, files: [] });
+    write("native/src/lib.rs");
+    expect(plan()).toMatchObject({ full: false, files: [] });
+    expect(plan({}, policy)).toEqual({ full: true });
 });
 
 test("an unstaged DSP revision forces full checks even when Git ignores submodules", () => {

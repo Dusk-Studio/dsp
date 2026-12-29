@@ -9,12 +9,14 @@ import { Cause, Effect, Exit, FileSystem } from "effect";
 import { workingFiles } from "./file-selection.ts";
 import { enterHeavySlot } from "./heavy.ts";
 import { ConfigError, loadSindriConfig } from "./index.ts";
+import { hasLocalPath, localPathMessage } from "./local-path.ts";
 import { cycleSnapshot, sourceGraph } from "./owner-cycles.ts";
 import { runQuality } from "./quality.ts";
 
 const help = `Usage: sindri quality [--changed [--base <ref>] | --staged] [--json] [--json-file <path>]
 
        sindri owner-cycles
+       sindri commit-msg <file>
 
 Print cyclic imports with owner-cycles.
 Check the Git workspace with Oxfmt, Oxlint, Knip and configured checks.
@@ -90,6 +92,13 @@ function printReport(report: Effect.Success<ReturnType<typeof runQuality>>) {
 
 const main = Effect.fnUntraced(function* (args: string[]) {
     return yield* Effect.gen(function* () {
+        if (args[0] === "commit-msg" && args.length === 2 && args[1]) {
+            const fs = yield* FileSystem.FileSystem;
+            const message = yield* fs.readFileString(args[1]);
+            if (!hasLocalPath(message)) return 0;
+            console.error(`Commit message: ${localPathMessage}`);
+            return 1;
+        }
         if (args.length === 1 && args[0] === "owner-cycles") {
             const { root, config } = yield* loadSindriConfig();
             const source = config.source;

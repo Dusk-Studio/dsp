@@ -110,7 +110,7 @@ async function main() {
                 await control(socket, "status");
             } catch {
                 if (response.includes('"managed":true'))
-                    await manageServices(cache, "stop");
+                    await manageServices(cache, "stop-units");
                 console.log("Dev lane stopped; database dropped");
                 return;
             }
