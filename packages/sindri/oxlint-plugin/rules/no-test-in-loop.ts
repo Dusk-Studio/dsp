@@ -1,10 +1,9 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, unwrapExpression } from "../utils.ts";
+import { isTestFile } from "./shared.ts";
+import { getPropertyName, unwrapExpression } from "./utils.ts";
 
-const TEST_FILE_PATTERN =
-    /(?:(?:^|\/)test\.(?:svelte\.)?[cm]?[jt]sx?$|\.(?:test|spec)\.(?:svelte\.)?[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/u;
 // node:test has no `.each`, so files written against it keep their loops.
 const NODE_TEST_IMPORT_PATTERN = /["']node:test["']/u;
 const TEST_FUNCTIONS = new Set(["describe", "it", "suite", "test"]);
@@ -59,7 +58,7 @@ export default defineRule({
         },
     },
     create(context) {
-        if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+        if (!isTestFile(context.filename)) return {};
         if (NODE_TEST_IMPORT_PATTERN.test(context.sourceCode.text)) return {};
 
         return {
@@ -70,7 +69,7 @@ export default defineRule({
 
                 context.report({
                     node: node.callee,
-                    message: `Do not call ${name.value}(…) inside a for loop. Use ${name.value}.each(cases)(name, …) instead.`,
+                    message: `Move ${name.value} out of the loop. Use ${name.value}.each(cases)(name, …).`,
                 });
             },
         };

@@ -2,7 +2,7 @@
 
 `@dusk/sindri` runs the product's quality gate: `sindri quality`. It runs the product's own oxfmt, oxlint and Knip config, Sindri's import-graph checks and the product's commands, then applies counted exceptions and reports one result.
 
-Sindri ships optional lint rules, but no formatter settings, Knip config or tsconfig. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the syntax-only oxfmt, oxlint and Knip binaries it runs, spawning them through `process.execPath` so `sindri quality` runs under Bun without requiring `node` or `pnpm` on `PATH`. Type-dependent checks belong in the product's single typecheck pass (`effect-tsgo` / `tsc`), not in oxlint.
+Sindri ships optional lint rules, an Effect compiler preset and a Knip preprocessor. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the syntax-only oxfmt, oxlint and Knip binaries it runs, spawning them through `process.execPath` so `sindri quality` runs under Bun without requiring `node` or `pnpm` on `PATH`. Type-dependent checks belong in the product's single typecheck pass (`effect-tsgo` / `tsc`), not in oxlint.
 
 ## Setup
 
@@ -13,6 +13,23 @@ pnpm add -Dw '@dusk/sindri@workspace:*'
 ```
 
 Add a root script `"quality": "sindri quality"`. With Turborepo, register `"//#quality": { "cache": false }`. Never make a command in `quality.commands` call `sindri quality`, because that recurses.
+
+## Effect diagnostics
+
+Opt in from the product root after mounting DSP. The preset is [the package tsconfig](tsconfig.effect.json). DSP's own root config adds file-specific exceptions for its existing tooling. Keep those local to DSP.
+
+1. Pin `@effect/tsgo` to `0.67.1` in root devDependencies. Use `pnpm add -Dw -E @effect/tsgo@0.67.1` or the matching catalog entry. For Bun use `bun add -d -E @effect/tsgo@0.67.1`.
+2. Extend `@dusk/sindri/tsconfig.effect.json` in the root tsconfig. With an existing framework config use `"extends": ["./tsconfig.framework.json", "@dusk/sindri/tsconfig.effect.json"]`. Inherit the result from each package. The override paths account for the standard `packages/dusk-shared/packages/sindri` mount. If Knip reports the native plugin name as unlisted, add `"ignoreDependencies": ["@effect/language-service"]` to Knip config. The compiler provides it.
+3. Set the root `check:effect` script and each Effect workspace's `check` to `effect-tsgo tsrs --noEmit --pretty false`. Use `{ name: "typecheck", command: ["pnpm", "check:effect"], format: "tsc" }` in `quality.commands` (Bun uses `["bun", "run", "check:effect"]`). Include all source projects in the quality pass. Run `quality` in the CI gate and pre-push hook. DSP itself uses a single root `pnpm check` across all packages.
+4. Copy the executable [tsgo launcher](../../.vscode/tsdk/tsgo) to the same path under the product root and merge [these VS Code settings](../../.vscode/settings.json). The launcher resolves the pinned platform binary from the product install. Restart the TypeScript server after changing the pin.
+
+The preset includes the 86 reference errors and promotes the pinned compiler's remaining warning and suggestion defaults to errors. Only `error` and `off` appear. This covers service requirements, error channels, Schema decoders, reusable traced functions and impure globals. Under `apps/web`, Date, console, random, timers and fetch are allowed outside Effect. Their in-Effect checks stay on. Test files relax `effectFnOpportunity` and `globalJsonInEffect`. Specs and test support relax only the function check.
+
+For an incremental rollout, measure with `pnpm check:effect` first. Use a product-local plugin override for the exact existing files and individual rules needing an exception. Remove each exception as its callers migrate. A new file inherits the strict preset.
+
+### Preserve public Effect schemas in Knip
+
+Set `"preprocessor": "@dusk/sindri/knip-schemas"` in the product's Knip config to keep exported schema values that consumers discover at runtime. If the config already has preprocessors, add it to the array. Sindri's Knip launcher honors the product config. This opens a native TypeScript snapshot only for export candidates and checks the Effect Schema type marker, including class and alias exports. Other unused exports, type issues and mixed duplicate groups still fail.
 
 ## Local paths
 
@@ -35,7 +52,7 @@ base for `--changed`. Full runs use `TURBO_SCM_BASE` or the owner-cycle branch
 comparison. Both working-tree modes include untracked files. Before the first commit, a full run checks every working file.
 
 Shared CI checks PR titles, bodies and commit messages even on docs-only PRs.
-Include `edited` in the caller's `pull_request.types` so edits trigger a new run.
+Use the [separate metadata workflow](../../AGENTS.md#ci-checks) for `edited` and keep edits out of code CI. Until the split, keep `edited` on the existing caller.
 
 ## Changed-code checks
 
@@ -58,7 +75,7 @@ the first pin bump. Run from the product root.
   transitive dependents directly with no `pnpm` on `PATH`. It runs Turbo
   `check --only` for those packages, then `lint` and `oxfmt --check` on their
   paths (`pnpm`/`pnpm exec` or `bun run`/`bun x`). If the root depends on one,
-  it also runs `tsc --noEmit` and includes `scripts/`.
+  it also runs the root `check:effect` script when defined, falling back to `tsc --noEmit`, and includes `scripts/`.
 - Root Vitest runs through `test:unit` with selected directories and
   `--changed <base> --passWithNoTests`. Use `dsp-changed --turbo` when
   workspaces each expose a Vitest `test:unit` task. Shared test support,
@@ -242,18 +259,48 @@ Sindri skips the count check for a tool that failed in that run.
 
 ## Optional oxlint plugin
 
-Enable the rules you need in `.oxlintrc.json`:
+Merge the following into the product's `.oxlintrc.json`. Drop the example override for a clean project. Otherwise replace the path and count with each legacy file's measured total. Every new file starts at zero. Lower the count as calls disappear and remove the override at zero. To also reject stale counts use [Sindri counted exceptions](#qualityexceptions) in place of Oxlint overrides.
 
 ```json
 {
-    "jsPlugins": [{ "name": "dusk", "specifier": "@dusk/sindri/oxlint-plugin" }],
     "rules": {
+        "dusk/no-dom-test-environment": "error",
+        "dusk/no-frame-waits-in-browser-tests": "error",
+        "dusk/no-inline-schema-compile": "error",
+        "dusk/no-low-value-comments": "error",
+        "dusk/no-manual-effect-runtime-in-tests": "error",
+        "dusk/no-polling-loop-in-tests": "error",
+        "dusk/no-real-time-wait-in-tests": "error",
+        "dusk/no-test-in-loop": "error",
+        "dusk/no-test-timeout-or-unreasoned-skip": "error",
+        "dusk/no-wall-clock-in-tests": "error",
+        "dusk/prefer-catch-tags": "error",
         "dusk/prefer-effect-fn": "error",
-        "dusk/no-global-process-runtime": [
-            "error",
-            { "allow": ["apps/*/src/host/**"] }
-        ]
-    }
+        "dusk/require-disposable-render": "error",
+        "dusk/require-suppression-reason": "error"
+    },
+    "jsPlugins": [
+        {
+            "name": "dusk",
+            "specifier": "@dusk/sindri/oxlint-plugin"
+        }
+    ],
+    "options": {
+        "reportUnusedDisableDirectives": "error"
+    },
+    "overrides": [
+        {
+            "files": ["tests/legacy.test.ts"],
+            "rules": {
+                "dusk/no-manual-effect-runtime-in-tests": [
+                    "error",
+                    {
+                        "maxOccurrences": 2
+                    }
+                ]
+            }
+        }
+    ]
 }
 ```
 
@@ -262,14 +309,18 @@ Paths in options are globs relative to the oxlint working directory. Test rules 
 - `dusk/prefer-effect-fn`: use `Effect.fn` for reusable functions that return `Effect.gen`.
 - `dusk/prefer-catch-tags`: use `Effect.catchTags` in place of `catchTag`.
 - `dusk/no-global-process-runtime`: keep `Effect.run*` and `ManagedRuntime.make` in paths listed by `allow`.
-- `dusk/no-manual-effect-runtime-in-tests`: use test layers; `ceilings` maps file globs to existing occurrence counts.
+- `dusk/no-manual-effect-runtime-in-tests`: use `@effect/vitest` and test layers. `maxOccurrences` sets the per-file limit. Existing `ceilings` maps still apply to matching globs. The tighter limit wins when both are set.
 - `dusk/no-wall-clock-in-tests`: use a controlled clock.
 - `dusk/no-real-time-wait-in-tests`: wait for a milestone instead of a real timer.
 - `dusk/no-polling-loop-in-tests`: wait for a signal instead of polling.
-- `dusk/no-test-timeout-or-unreasoned-skip`: remove per-test timeouts and retries; mark skips and focused tests with a `quarantine: <issue>` comment.
+- `dusk/no-test-timeout-or-unreasoned-skip`: remove per-test timeouts and retries; place `// quarantine: #1234 <why>` immediately above a skipped, focused or todo registration. A bare issue number fails. CI still rejects focused tests.
 - `dusk/no-test-in-loop`: use `.each` for generated test cases.
-- `dusk/no-dom-test-environment`: configure DOM test environments in the test project.
-- `dusk/require-suppression-reason`: follow lint disables and `@ts-expect-error` with `-- reason`.
+- `dusk/no-dom-test-environment`: remove environment pragmas and jsdom or happy-dom imports. Run browser behavior in Chromium.
+- `dusk/no-frame-waits-in-browser-tests`: wait for observable UI state. Browser tests reject frame, transition and timer waits.
+- `dusk/require-disposable-render`: acquire the screen with `await using screen = await render(...)`. Keep fixtures test-local and dispatch real input outside `act`. Both browser rules apply to `*.browser.test.*` and `*.browser.spec.*`.
+- `dusk/no-inline-schema-compile`: hoist immediately applied static schema codecs to module scope. Runtime-selected schemas can stay local.
+- `dusk/no-low-value-comments`: remove dividers, test narration and comments that repeat the next declaration.
+- `dusk/require-suppression-reason`: end lint disables, TypeScript suppressions and `@effect-diagnostics` directives with `-- reason`. The paired Oxlint option also rejects unused disables.
 - `dusk/no-raw-insert-outside-persistence-tests`: use the owning workflow; `allow` lists persistence test paths.
 - `dusk/no-vi-mock-own-module`: avoid mocking relative modules; `ownPrefixes` lists package prefixes owned by the project.
 - `dusk/no-type-assertion`: disallow type assertions (`as T` and `<T>x`) except `as const`; use `oxlint-disable-next-line dusk/no-type-assertion -- <reason>` or Sindri counted exceptions for justified runtime boundaries.

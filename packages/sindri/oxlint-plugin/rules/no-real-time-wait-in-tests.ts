@@ -1,10 +1,9 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import { isTestFile } from "./shared.ts";
+import { getPropertyName, isIdentifier, unwrapExpression } from "./utils.ts";
 
-const TEST_FILE_PATTERN =
-    /(?:(?:^|\/)test\.(?:svelte\.)?[cm]?[jt]sx?$|\.(?:test|spec)\.(?:svelte\.)?[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/u;
 const TEST_CLOCK_DRIVERS = new Set(["adjust", "setTime"]);
 const TIMER_PROMISES_MODULES = new Set([
     "node:timers/promises",
@@ -20,11 +19,10 @@ const FUNCTIONS = new Set([
 ]);
 
 const REAL_CLOCK_MESSAGE =
-    "Real-clock wait in a test. Await the `Deferred`/`Queue`/event that marks the milestone, or run under `it.effect` and `TestClock.adjust`. `it.live` is for subprocess/network fixtures, not for sleeping.";
+    "Real-time wait. Await the event or use it.effect with TestClock.adjust.";
 const UNDRIVEN_TEST_CLOCK_MESSAGE =
-    "Sleeps on the TestClock never fire without `TestClock.adjust`; this test can only time out.";
-const MIXED_CLOCK_MESSAGE =
-    "`setTimeout` is wall-clock while `Effect.sleep` here is TestClock; they never meet.";
+    "Drive Effect.sleep with TestClock.adjust or await an event.";
+const MIXED_CLOCK_MESSAGE = "Native timers run outside TestClock.";
 
 type Tester = "effect" | "live" | "plain";
 
@@ -212,7 +210,7 @@ export default defineRule({
         },
     },
     create(context) {
-        if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+        if (!isTestFile(context.filename)) return {};
         let drivesTestClock = false;
         // Whether the file drives the TestClock is only known after the whole file is walked.
         const untilDrivenReports: Array<{ node: ESTree.Node; message: string }> =

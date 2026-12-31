@@ -1,0 +1,167 @@
+{
+    "compilerOptions": {
+        "plugins": [
+            {
+                "name": "@effect/language-service",
+                "namespaceImportPackages": ["@effect/platform-node", "effect"],
+                "effectFn": ["span", "inferred-span", "suggested-span"],
+                "diagnosticSeverity": {
+                    "abortControllerInEffect": "error",
+                    "acquireReleaseDisposable": "error",
+                    "allOfMapToForEach": "error",
+                    "anyUnknownInErrorContext": "error",
+                    "catchAllTagDispatchToCatchTag": "error",
+                    "catchAllToMapError": "error",
+                    "catchChainToFirstSuccessOf": "error",
+                    "catchConditionalRefailToCatchIf": "error",
+                    "catchDieToOrDie": "error",
+                    "catchIfTagToCatchTag": "error",
+                    "catchRefailToTapError": "error",
+                    "catchTagToCatchReason": "error",
+                    "catchToIgnore": "error",
+                    "catchToOrElseSucceed": "error",
+                    "catchUnfailableEffect": "error",
+                    "cryptoRandomUUID": "error",
+                    "cryptoRandomUUIDInEffect": "error",
+                    "deterministicKeys": "error",
+                    "duplicatePackage": "error",
+                    "effectFnIife": "error",
+                    "effectFnOpportunity": "error",
+                    "effectGenUsesAdapter": "error",
+                    "effectInFailure": "error",
+                    "effectInVoidSuccess": "error",
+                    "effectMapFlatten": "error",
+                    "effectMapVoid": "error",
+                    "effectSleepZeroToYieldNow": "error",
+                    "effectSucceedWithUndefined": "error",
+                    "effectSucceedWithVoid": "error",
+                    "effectTryWithoutCatch": "error",
+                    "errorPayloadShadowsName": "error",
+                    "experimentalApiUsage": "off",
+                    "extendsNativeError": "error",
+                    "failCauseToConstructor": "error",
+                    "flatMapConditionalToFilterOrFail": "error",
+                    "flatMapIdentityToFlatten": "error",
+                    "flatMapIgnoredParamToAndThen": "error",
+                    "flatMapToMap": "error",
+                    "flatMapToTap": "error",
+                    "genericEffectServices": "error",
+                    "globalConsole": "error",
+                    "globalConsoleInEffect": "error",
+                    "globalDate": "error",
+                    "globalDateInEffect": "error",
+                    "globalErrorInEffectCatch": "error",
+                    "globalErrorInEffectFailure": "error",
+                    "globalFetch": "error",
+                    "globalFetchInEffect": "error",
+                    "globalJsonInEffect": "error",
+                    "globalRandom": "error",
+                    "globalRandomInEffect": "error",
+                    "globalTimers": "error",
+                    "globalTimersInEffect": "error",
+                    "instanceOfSchema": "error",
+                    "layerMergeAllWithDependencies": "error",
+                    "lazyEffect": "off",
+                    "lazyPromiseInEffectSync": "error",
+                    "leakingRequirements": "error",
+                    "manualMetricTapToTrack": "error",
+                    "mapConstToAs": "error",
+                    "mapSomeCatchNoSuchElement": "error",
+                    "mapSomeToAsSome": "error",
+                    "matchBooleanToIsSuccess": "error",
+                    "matchEffectToMapBoth": "error",
+                    "matchEffectToMatch": "error",
+                    "matchToResultOrOption": "error",
+                    "missingEffectServiceDependency": "error",
+                    "multipleCatchTag": "error",
+                    "multipleEffectProvide": "error",
+                    "nodeBuiltinImport": "error",
+                    "obsoleteMatchImport": "error",
+                    "obsoleteSchemaImport": "error",
+                    "optionMatchToFromOption": "error",
+                    "outdatedApi": "error",
+                    "preferSchemaTaggedError": "error",
+                    "preferSucceedSomeOrNone": "error",
+                    "preferTypedSchemaDecoder": "error",
+                    "preferUnsafeConstructor": "error",
+                    "processEnvInEffect": "error",
+                    "promiseInEffectSuccess": "error",
+                    "provideLayerSucceedToProvideService": "error",
+                    "raceFirstWithSleepToTimeout": "error",
+                    "redundantMapError": "error",
+                    "redundantOrDie": "error",
+                    "redundantSchemaTagIdentifier": "error",
+                    "resultMatchToFromResult": "error",
+                    "returnEffectInGen": "off",
+                    "runEffectInsideEffect": "error",
+                    "runOfExitToRunExit": "error",
+                    "schemaClassMissingBrand": "error",
+                    "schemaClassObjectLiteral": "error",
+                    "schemaNumber": "off",
+                    "schemaStructWithTag": "error",
+                    "schemaSyncInEffect": "error",
+                    "scopeInLayerEffect": "error",
+                    "strictBooleanExpressions": "off",
+                    "strictEffectProvide": "off",
+                    "suspendFailToFailSync": "error",
+                    "syncToSucceed": "error",
+                    "timeoutCatchTagToTimeoutOrElse": "error",
+                    "tryCatchInEffectGen": "error",
+                    "unknownInEffectCatch": "error",
+                    "unnecessaryEffectGen": "error",
+                    "unnecessaryFailYieldableError": "error",
+                    "unnecessaryPipe": "error",
+                    "unnecessaryPipeChain": "error",
+                    "unnecessaryTypeofType": "error",
+                    "unsafeEffectTypeAssertion": "error",
+                    "unstableApiUsage": "off"
+                },
+                "overrides": [
+                    {
+                        "include": [
+                            "../../../../**/*.test.ts",
+                            "../../../../**/*.test.tsx"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalJsonInEffect": "off",
+                                "effectFnOpportunity": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "../../../../**/*.spec.ts",
+                            "../../../../**/*.spec.tsx",
+                            "../../../../**/*.testkit.ts",
+                            "../../../../**/*.testkit.tsx",
+                            "../../../../**/test/**/*",
+                            "../../../../**/tests/**/*",
+                            "../../../../**/testkit/**/*",
+                            "../../../../**/testing/**/*",
+                            "../../../../**/fixtures/**/*",
+                            "../../../../**/integration/**/*"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "effectFnOpportunity": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": ["../../../../**/apps/web/**/*"],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalDate": "off",
+                                "globalConsole": "off",
+                                "globalRandom": "off",
+                                "globalTimers": "off",
+                                "globalFetch": "off"
+                            }
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+}

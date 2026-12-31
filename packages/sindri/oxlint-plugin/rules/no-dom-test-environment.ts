@@ -2,7 +2,7 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 
 const DOM_ENVIRONMENT_PACKAGE = /^(?:jsdom|happy-dom)(?:\/|$)/u;
 const MESSAGE =
-    "Select test environments in Vitest project configuration instead of a per-file pragma or a DOM emulator import.";
+    "Run DOM tests in a real browser. Remove the environment pragma or DOM emulator import.";
 
 export default defineRule({
     meta: {

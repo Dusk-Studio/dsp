@@ -129,7 +129,7 @@ export default defineRule({
             context.report({
                 node,
                 message:
-                    'Use Effect.fn("Service.operation") for reusable Effect functions. Reserve Effect.fnUntraced for documented hot paths or an existing span; keep Effect.gen for inline programs.',
+                    'Use Effect.fn("Service.operation") for reusable generators. Reserve Effect.fnUntraced for documented hot paths or an existing span.',
             });
         };
 

@@ -27,6 +27,8 @@ A target that breaks these rules fails with `TestTargetError` before any connect
 
 ## Vitest wiring
 
+All three presets set `retry: 0` and `allowOnly: !process.env.CI`. Keep these settings when merging product config. A focused test fails in CI. A flaky test gets one attempt.
+
 Migrate the template once, then run Vitest with:
 
 ```ts

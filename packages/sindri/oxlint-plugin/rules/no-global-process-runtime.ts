@@ -1,6 +1,6 @@
 import { defineRule } from "@oxlint/plugins";
 
-import { matches, option, runner, stringArray } from "../shared.ts";
+import { matches, option, runner, stringArray } from "./shared.ts";
 
 export default defineRule({
     meta: {

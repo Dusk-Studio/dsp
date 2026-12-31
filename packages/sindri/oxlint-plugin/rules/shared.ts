@@ -7,6 +7,8 @@ export const isTestFile = (filename: string) =>
     /(?:(?:^|\/)test\.(?:svelte\.)?[cm]?[jt]sx?$|\.(?:test|spec)\.(?:svelte\.)?[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/u.test(
         filename.replaceAll("\\", "/"),
     );
+export const isBrowserTestFile = (filename: string) =>
+    /\.browser\.(?:test|spec)\.(?:svelte\.)?[cm]?[jt]sx?$/u.test(filename);
 export const matches = (filename: string, patterns: readonly string[]) => {
     const path = relative(process.cwd(), filename).replaceAll("\\", "/");
     return patterns.some((pattern) => picomatch(pattern)(path));

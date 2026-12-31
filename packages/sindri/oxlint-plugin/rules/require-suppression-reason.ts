@@ -1,25 +1,30 @@
 import { defineRule } from "@oxlint/plugins";
 
+const directive =
+    /^\s*\*?\s*@(?:ts-(?:expect-error|ignore|nocheck)|effect-diagnostics)\b/u;
+const message =
+    "End the suppression with `-- reason`. Name the constraint that makes the rule wrong here.";
+
 export default defineRule({
     meta: {
-        type: "suggestion",
-        docs: { description: "Require a reason after suppression directives." },
+        type: "problem",
+        docs: { description: "Require a reason on every suppression." },
     },
     create(context) {
+        const { sourceCode } = context;
         return {
             Program() {
-                for (const comment of context.sourceCode.getAllComments()) {
+                for (const disable of sourceCode.getDisableDirectives()
+                    .directives) {
                     if (
-                        !/^\s*\*?\s*(?:(?:oxlint|eslint)-disable(?:-next-line|-line)?\b|@ts-expect-error\b)/u.test(
-                            comment.value,
-                        )
+                        disable.type !== "enable" &&
+                        !disable.justification?.trim()
                     )
-                        continue;
-                    if (/--\s*\S/u.test(comment.value)) continue;
-                    context.report({
-                        loc: comment.loc,
-                        message: "Add a reason after -- to this suppression.",
-                    });
+                        context.report({ loc: disable.node.loc, message });
+                }
+                for (const { value, loc } of sourceCode.getAllComments()) {
+                    if (directive.test(value) && !/\s--\s+\S/u.test(value))
+                        context.report({ loc, message });
                 }
             },
         };

@@ -7,6 +7,15 @@ import { mimirConfig } from "./config.ts";
 
 const filename = "mimir.schema.json";
 
+const decodeFormatterOptions = Schema.decodePromise(
+    Schema.fromJsonString(
+        Schema.Struct({
+            printWidth: Schema.Int,
+            tabWidth: Schema.Int,
+        }),
+    ),
+);
+
 export async function renderMimirJsonSchema(): Promise<string> {
     const { schema, definitions } = Schema.toJsonSchemaDocument(mimirConfig, {
         onExcessProperty: "error",
@@ -20,14 +29,9 @@ export async function renderMimirJsonSchema(): Promise<string> {
         ...schema,
         $defs: definitions,
     });
-    const formatterOptions = await Schema.decodeUnknownPromise(
-        Schema.fromJsonString(
-            Schema.Struct({
-                printWidth: Schema.Int,
-                tabWidth: Schema.Int,
-            }),
-        ),
-    )(await readFile(new URL("../../.oxfmtrc.json", import.meta.url), "utf8"));
+    const formatterOptions = await decodeFormatterOptions(
+        await readFile(new URL("../../.oxfmtrc.json", import.meta.url), "utf8"),
+    );
     const { code, errors } = await format(filename, json, formatterOptions);
     if (errors.length)
         throw new Error(errors.map((error) => error.message).join("\n"));

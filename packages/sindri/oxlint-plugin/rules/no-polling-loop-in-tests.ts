@@ -1,10 +1,9 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import { isTestFile } from "./shared.ts";
+import { getPropertyName, isIdentifier, unwrapExpression } from "./utils.ts";
 
-const TEST_FILE_PATTERN =
-    /(?:(?:^|\/)test\.(?:svelte\.)?[cm]?[jt]sx?$|\.(?:test|spec)\.(?:svelte\.)?[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/u;
 const FUNCTIONS = new Set([
     "ArrowFunctionExpression",
     "FunctionExpression",
@@ -13,7 +12,7 @@ const FUNCTIONS = new Set([
 const COUNTER_OPERATORS = new Set(["<", "<=", ">", ">="]);
 const TIMERS = new Set(["setImmediate", "setTimeout"]);
 const MESSAGE =
-    "Polling loop in a test. Spinning on `yieldNow`/`sleep` is scheduler- and load-dependent. Await the `Deferred`, `Queue.take`, `Stream` element, `drain()`, or `expect.poll` that marks the milestone.";
+    "Polling depends on runner load. Await a Deferred, Queue.take or the event under test.";
 
 type LoopNode =
     | ESTree.ForStatement
@@ -212,7 +211,7 @@ export default defineRule({
         schema: [],
     },
     create(context) {
-        if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+        if (!isTestFile(context.filename)) return {};
 
         const check = (loop: LoopNode) => {
             if (!someDescendant(loop.body, isWait)) return;

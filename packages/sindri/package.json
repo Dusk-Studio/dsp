@@ -10,7 +10,9 @@
     "exports": {
         ".": "./index.ts",
         "./changed": "./changed.ts",
-        "./oxlint-plugin": "./oxlint-plugin/index.ts"
+        "./oxlint-plugin": "./oxlint-plugin/index.ts",
+        "./tsconfig.effect.json": "./tsconfig.effect.json",
+        "./knip-schemas": "./knip-schemas.ts"
     },
     "scripts": {
         "check": "tsc --noEmit",
@@ -19,6 +21,7 @@
     "dependencies": {
         "@effect/platform-bun": "catalog:",
         "@oxlint/plugins": "catalog:",
+        "@typescript/native": "catalog:",
         "effect": "catalog:",
         "get-tsconfig": "catalog:",
         "knip": "catalog:",
@@ -31,7 +34,6 @@
     "devDependencies": {
         "@types/bun": "catalog:",
         "@types/picomatch": "catalog:",
-        "@typescript/native": "catalog:",
         "svelte": "catalog:",
         "vitest": "catalog:"
     },

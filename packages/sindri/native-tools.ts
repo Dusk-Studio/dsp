@@ -114,9 +114,9 @@ function decodeReport<S extends Schema.Constraint>(
     schema: S,
     result: CommandResult,
 ) {
-    return Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(
-        result.stdout,
-    ).pipe(Effect.mapError(() => reportFailure(result, "invalid JSON report")));
+    return Schema.decodeEffect(Schema.fromJsonString(schema))(result.stdout).pipe(
+        Effect.mapError(() => reportFailure(result, "invalid JSON report")),
+    );
 }
 
 export const lintFiles = Effect.fnUntraced(function* (

@@ -1,36 +1,45 @@
 import { definePlugin } from "@oxlint/plugins";
 
-import rule9 from "./rules/no-dom-test-environment.ts";
-import rule2 from "./rules/no-global-process-runtime.ts";
-import rule3 from "./rules/no-manual-effect-runtime-in-tests.ts";
-import rule6 from "./rules/no-polling-loop-in-tests.ts";
-import rule11 from "./rules/no-raw-insert-outside-persistence-tests.ts";
-import rule5 from "./rules/no-real-time-wait-in-tests.ts";
-import rule8 from "./rules/no-test-in-loop.ts";
-import rule7 from "./rules/no-test-timeout-or-unreasoned-skip.ts";
-import rule13 from "./rules/no-type-assertion.ts";
-import rule12 from "./rules/no-vi-mock-own-module.ts";
-import rule4 from "./rules/no-wall-clock-in-tests.ts";
-import rule1 from "./rules/prefer-catch-tags.ts";
-import rule0 from "./rules/prefer-effect-fn.ts";
-import rule10 from "./rules/require-suppression-reason.ts";
+import noDomTestEnvironment from "./rules/no-dom-test-environment.ts";
+import noFrameWaitsInBrowserTests from "./rules/no-frame-waits-in-browser-tests.ts";
+import noGlobalProcessRuntime from "./rules/no-global-process-runtime.ts";
+import noInlineSchemaCompile from "./rules/no-inline-schema-compile.ts";
+import noLowValueComments from "./rules/no-low-value-comments.ts";
+import noManualEffectRuntimeInTests from "./rules/no-manual-effect-runtime-in-tests.ts";
+import noPollingLoopInTests from "./rules/no-polling-loop-in-tests.ts";
+import noRawInsertOutsidePersistenceTests from "./rules/no-raw-insert-outside-persistence-tests.ts";
+import noRealTimeWaitInTests from "./rules/no-real-time-wait-in-tests.ts";
+import noTestInLoop from "./rules/no-test-in-loop.ts";
+import noTestTimeoutOrUnreasonedSkip from "./rules/no-test-timeout-or-unreasoned-skip.ts";
+import noTypeAssertion from "./rules/no-type-assertion.ts";
+import noViMockOwnModule from "./rules/no-vi-mock-own-module.ts";
+import noWallClockInTests from "./rules/no-wall-clock-in-tests.ts";
+import preferCatchTags from "./rules/prefer-catch-tags.ts";
+import preferEffectFn from "./rules/prefer-effect-fn.ts";
+import requireDisposableRender from "./rules/require-disposable-render.ts";
+import requireSuppressionReason from "./rules/require-suppression-reason.ts";
 
 export default definePlugin({
     meta: { name: "dusk" },
     rules: {
-        "prefer-effect-fn": rule0,
-        "prefer-catch-tags": rule1,
-        "no-global-process-runtime": rule2,
-        "no-manual-effect-runtime-in-tests": rule3,
-        "no-wall-clock-in-tests": rule4,
-        "no-real-time-wait-in-tests": rule5,
-        "no-polling-loop-in-tests": rule6,
-        "no-test-timeout-or-unreasoned-skip": rule7,
-        "no-test-in-loop": rule8,
-        "no-dom-test-environment": rule9,
-        "require-suppression-reason": rule10,
-        "no-raw-insert-outside-persistence-tests": rule11,
-        "no-vi-mock-own-module": rule12,
-        "no-type-assertion": rule13,
+        "no-dom-test-environment": noDomTestEnvironment,
+        "no-frame-waits-in-browser-tests": noFrameWaitsInBrowserTests,
+        "no-global-process-runtime": noGlobalProcessRuntime,
+        "no-inline-schema-compile": noInlineSchemaCompile,
+        "no-low-value-comments": noLowValueComments,
+        "no-manual-effect-runtime-in-tests": noManualEffectRuntimeInTests,
+        "no-polling-loop-in-tests": noPollingLoopInTests,
+        "no-raw-insert-outside-persistence-tests":
+            noRawInsertOutsidePersistenceTests,
+        "no-real-time-wait-in-tests": noRealTimeWaitInTests,
+        "no-test-in-loop": noTestInLoop,
+        "no-test-timeout-or-unreasoned-skip": noTestTimeoutOrUnreasonedSkip,
+        "no-type-assertion": noTypeAssertion,
+        "no-vi-mock-own-module": noViMockOwnModule,
+        "no-wall-clock-in-tests": noWallClockInTests,
+        "prefer-catch-tags": preferCatchTags,
+        "prefer-effect-fn": preferEffectFn,
+        "require-disposable-render": requireDisposableRender,
+        "require-suppression-reason": requireSuppressionReason,
     },
 });

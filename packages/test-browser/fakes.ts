@@ -321,13 +321,9 @@ type StoredObject = {
 };
 
 /**
- * In-memory path-style S3 for any bucket, bound to 127.0.0.1 with an ephemeral port by default.
- * Supports PUT, CopyObject, GET with one byte range, HEAD, DELETE, and ListObjectsV2.
- * Buckets exist on demand. Presigned query parameters are accepted without authentication.
- * No multipart, versions, ACLs, conditional requests, or signature validation.
- * Limits: 8 MiB per request by default, configurable up to 64 MiB.
- * 64 MiB stored bodies, 10,000 objects, 1,000 entries per list page.
- * /health is reserved. reset clears objects synchronously; close also destroys active sockets.
+ * Buckets appear on demand. Presigned requests work even with a bogus signature.
+ * The loopback server reserves /health and closes active sockets on teardown.
+ * See the browser README for supported operations and memory limits.
  */
 export const startObjectStorage = Effect.fnUntraced(function* ({
     port,
@@ -808,12 +804,8 @@ function prepare(value: unknown, rawBody?: Uint8Array): PreparedResponse {
 }
 
 /**
- * Scripted loopback HTTP server. Queue calls append responses; each matching route consumes FIFO.
- * /health and /__stub control routes are reserved and excluded from request recording.
- * Unmatched requests use respond when supplied, otherwise return 501. JSON is the response encoding.
- * Incoming bodies are limited to 8 MiB. Queue: 1,000 scripts or 32 MiB including metadata.
- * Log: newest 1,000 requests or 32 MiB including metadata; oldest records are discarded.
- * Recorded bodies preserve exact bytes. close destroys all active sockets.
+ * Each matching route consumes queued responses FIFO. Unmatched requests fall back to respond or 501.
+ * The control routes never enter the request log. The log drops the oldest bodies after 1,000 requests or 32 MiB.
  */
 export const startHttpStub = Effect.fnUntraced(function* <E = never>({
     port,
