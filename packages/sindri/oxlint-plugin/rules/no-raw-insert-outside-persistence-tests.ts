@@ -1,6 +1,6 @@
 import { defineRule } from "@oxlint/plugins";
 
-import { isTestFile, matches, option, stringArray } from "../shared.ts";
+import { isTestFile, matches, option, stringArray } from "./shared.ts";
 
 export default defineRule({
     meta: {

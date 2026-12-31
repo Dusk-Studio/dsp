@@ -446,6 +446,9 @@ function bunFixture(
         packageManager: "bun@1.3.14",
         dependencies: rootDeps,
         scripts: {
+            ...(rootDeps["@effect/tsgo"]
+                ? { "check:effect": "effect-tsgo tsrs --noEmit" }
+                : {}),
             quality: `sh .git/log.sh script:quality${failCheck ? " && exit 1" : ""}`,
             lint: "sh .git/log.sh script:lint",
             "test:unit": "sh .git/log.sh script:test:unit",
@@ -479,6 +482,10 @@ function bunFixture(
     writeBin(
         "turbo",
         `printf '%s\\n' "bin:turbo $*" >> "${logFile}"${failCheck ? "\nexit 1" : ""}`,
+    );
+    writeBin(
+        "effect-tsgo",
+        `printf '%s\\n' "bin:effect-tsgo $*" >> "${logFile}"`,
     );
     writeBin("tsc", `printf '%s\\n' "bin:tsc $*" >> "${logFile}"`);
     writeBin("oxfmt", `printf '%s\\n' "bin:oxfmt $*" >> "${logFile}"`);
@@ -634,6 +641,15 @@ test("Bun mode executes selected checks and unit tests (root and turbo) without 
         "bin:oxfmt --check packages/c packages/b apps/a scripts",
         "script:test:unit",
     ]);
+
+    const effect = bunFixture({
+        rootDeps: { "pkg-b": "workspace:*", "@effect/tsgo": "0.67.1" },
+    });
+    effect.write("packages/c/index.ts", "export const c = 2;\n");
+    const checked = effect.run();
+    expect(checked.status, checked.output).toBe(0);
+    expect(checked.commands).toContain("bin:effect-tsgo tsrs --noEmit");
+    expect(checked.commands).not.toContain("bin:tsc --noEmit");
 
     const nonRoot = bunFixture();
     nonRoot.write("packages/c/index.ts", "export const c = 2;\n");

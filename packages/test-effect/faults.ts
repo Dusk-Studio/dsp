@@ -51,52 +51,51 @@ export class Faults extends Context.Service<
     }
 >()("dusk/Faults") {}
 
-const make = (cell: FaultCell | undefined) =>
-    Effect.gen(function* () {
-        const hits = yield* Ref.make<ReadonlyArray<string>>([]);
-        const fired = yield* Ref.make(false);
-        return Faults.of({
-            at:
-                (point) =>
-                <A, E, R>(
-                    call: Effect.Effect<A, E, R>,
-                    failure: (fault: Fault) => E,
-                ) =>
-                    Effect.gen(function* () {
-                        const seen = yield* Ref.modify(hits, (all) => {
-                            const next = [...all, point];
-                            return [
-                                next.filter((hit) => hit === point).length,
-                                next,
-                            ] as const;
-                        });
-                        if (
-                            cell === undefined ||
-                            cell.point !== point ||
-                            cell.nth !== seen
-                        )
-                            return yield* call;
-                        yield* Ref.set(fired, true);
-                        const fault = cell.fault;
-                        switch (fault.kind) {
-                            case "fail-before":
-                                return yield* Effect.fail(failure(fault));
-                            case "lose-reply": {
-                                yield* call;
-                                return yield* Effect.fail(failure(fault));
-                            }
-                            case "delay":
-                                return yield* Effect.sleep(fault.by).pipe(
-                                    Effect.andThen(call),
-                                );
-                            case "interrupt":
-                                return yield* Effect.interrupt;
+const make = Effect.fn("Faults.make")(function* (cell: FaultCell | undefined) {
+    const hits = yield* Ref.make<ReadonlyArray<string>>([]);
+    const fired = yield* Ref.make(false);
+    return Faults.of({
+        at:
+            (point) =>
+            <A, E, R>(
+                call: Effect.Effect<A, E, R>,
+                failure: (fault: Fault) => E,
+            ) =>
+                Effect.gen(function* () {
+                    const seen = yield* Ref.modify(hits, (all) => {
+                        const next = [...all, point];
+                        return [
+                            next.filter((hit) => hit === point).length,
+                            next,
+                        ] as const;
+                    });
+                    if (
+                        cell === undefined ||
+                        cell.point !== point ||
+                        cell.nth !== seen
+                    )
+                        return yield* call;
+                    yield* Ref.set(fired, true);
+                    const fault = cell.fault;
+                    switch (fault.kind) {
+                        case "fail-before":
+                            return yield* Effect.fail(failure(fault));
+                        case "lose-reply": {
+                            yield* call;
+                            return yield* Effect.fail(failure(fault));
                         }
-                    }),
-            recorded: Ref.get(hits),
-            fired: Ref.get(fired),
-        });
+                        case "delay":
+                            return yield* Effect.sleep(fault.by).pipe(
+                                Effect.andThen(call),
+                            );
+                        case "interrupt":
+                            return yield* Effect.interrupt;
+                    }
+                }),
+        recorded: Ref.get(hits),
+        fired: Ref.get(fired),
     });
+});
 
 /** Records every point and injects nothing: the clean run that defines the matrix. */
 export const recordFaults: Layer.Layer<Faults> = Layer.effect(

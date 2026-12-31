@@ -15,6 +15,9 @@
                 "scripts/ci-cache.mjs"
             ]
         },
-        "packages/*": { "entry": ["index.ts", "**/*.test.ts", "test/**/*.ts"] }
-    }
+        "packages/*": {
+            "entry": ["index.ts", "**/*.test.ts", "test/**/*.ts"]
+        }
+    },
+    "ignoreDependencies": ["@effect/language-service"]
 }

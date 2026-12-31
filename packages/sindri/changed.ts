@@ -7,6 +7,7 @@ type PackageManager = "bun" | "pnpm";
 type PackageManifest = {
     name?: unknown;
     workspaces?: unknown;
+    scripts?: Record<string, unknown>;
     dependencies?: unknown;
     devDependencies?: unknown;
     peerDependencies?: unknown;
@@ -348,7 +349,12 @@ export function checkChanged(options: Options = {}, plan = changedPlan(options))
             ...plan.packages.map((pkg) => "--filter=" + pkg.name),
         );
         if (plan.root) {
-            runBin(pm, "tsc", "--noEmit");
+            const manifest: PackageManifest = JSON.parse(
+                readFileSync("package.json", "utf8"),
+            );
+            if (typeof manifest.scripts?.["check:effect"] === "string")
+                runScript(pm, "check:effect");
+            else runBin(pm, "tsc", "--noEmit");
             paths.push("scripts");
         }
         runScript(pm, "lint", ...paths);

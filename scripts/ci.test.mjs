@@ -604,7 +604,7 @@ await test("tree-proof fallback env belongs only to test jobs", () => {
     assert.equal(testJobs.size, 0, "every test job was checked");
 });
 
-await test("PR cache routing, skipped shards and rejected push proofs", () => {
+function ciJobConditions() {
     const source = readFileSync(
         new URL("../.github/workflows/reusable-ci.yml", import.meta.url),
         "utf8",
@@ -643,6 +643,145 @@ await test("PR cache routing, skipped shards and rejected push proofs", () => {
             { timeout: 1000 },
         );
     };
+    return { source, job, evaluate };
+}
+
+await test("Check rejects a missing, skipped or cancelled job even when its fan-in claims success", () => {
+    const { source, job, evaluate } = ciJobConditions();
+    const check = job("check");
+    const script = check.match(/script: \|\n((?:^ {22}.*\n|^\n)+)/mu)?.[1];
+    assert.ok(script);
+    assert.match(check, /if: \$\{\{ always\(\) && !inputs\.mimir-run-id \}\}/u);
+    assert.match(check, /if: \$\{\{ cancelled\(\) \}\}\n +run: exit 1/u);
+    const needs = check.match(/needs:\s*\[([^\]]+)\]/u)?.[1].match(/[\w-]+/gu);
+    assert.ok(needs);
+    const optional = ["mark-tree", "check", "mimir-stage", "submit-mimir"];
+    const jobs = [...source.split("\njobs:\n")[1].matchAll(/^ {4}([\w-]+):$/gmu)];
+    assert.deepEqual(
+        new Set(needs),
+        new Set(jobs.map(([, id]) => id).filter((id) => !optional.includes(id))),
+    );
+    for (const [event, settings, outputs] of [
+        ["pull_request", { "separate-pr-metadata": true }],
+        ["pull_request", { "tool-mode": true }],
+        [
+            "pull_request",
+            { "browser-selection": "empty", "db-selection": "empty" },
+        ],
+        ["pull_request", { "browser-build-command": "build", "db-shards": 2 }],
+        ["fork", { "browser-plan-command": "plan", "db-shards": 2 }],
+        ["fork", {}],
+        ["draft", {}],
+        ["push", { "main-tree-skip": true, "db-selection": "empty" }],
+        ["push", { "main-tree-skip": true }, { reused: "true" }],
+        ["pull_request", {}, { "docs-only": "true" }],
+    ]) {
+        const github = {
+            event_name: event === "push" ? "push" : "pull_request",
+            repository: "org/product",
+            event: {
+                pull_request: {
+                    draft: event === "draft",
+                    head: {
+                        repo: {
+                            full_name:
+                                event === "fork" ? "fork/product" : "org/product",
+                        },
+                    },
+                },
+            },
+        };
+        const inputs = {
+            "browser-plan-command": "",
+            "browser-build-command": "",
+            "turbo-remote-cache": true,
+            "db-shards": 1,
+            "skip-docs-only": true,
+            ...settings,
+        };
+        const results = {
+            "tree-proof": {
+                result: "success",
+                outputs: {
+                    "runners-valid": "true",
+                    "unit-shards": "[1]",
+                    "browser-shards": "[1]",
+                    "db-shards": "[1,2]",
+                    ...outputs,
+                },
+            },
+        };
+        for (const name of needs) {
+            if (name === "tree-proof") continue;
+            results[name] = {
+                result: evaluate(name, "if", inputs, results, github)
+                    ? "success"
+                    : "skipped",
+            };
+        }
+        const failures = () => {
+            const errors = [];
+            runInNewContext(script, {
+                context: { eventName: github.event_name, payload: github.event },
+                process: {
+                    env: {
+                        GITHUB_REPOSITORY: github.repository,
+                        RESULTS: JSON.stringify(results),
+                        SETTINGS: JSON.stringify(inputs),
+                    },
+                },
+                core: { setFailed: (message) => errors.push(message) },
+            });
+            return errors;
+        };
+        assert.deepEqual(failures(), [], event);
+        for (const [name, status] of Object.entries(results)) {
+            if (status.result !== "success") continue;
+            for (const result of ["skipped", "failure", "cancelled", undefined]) {
+                status.result = result;
+                assert.ok(
+                    failures().length,
+                    `${event} accepted ${name} with ${result}`,
+                );
+            }
+            status.result = "success";
+        }
+    }
+});
+
+await test("Mimir can lose its upload without excusing a missing shard", () => {
+    const { job } = ciJobConditions();
+    const gate = job("gate");
+    const policy = gate.match(
+        /continue-on-error: &mimir-only \$\{\{ (.+) \}\}/u,
+    )?.[1];
+    assert.ok(policy);
+    assert.match(
+        gate,
+        /&fetch-handoff-credentials\n(?:^ {14}.*\n)*?^ +continue-on-error: \*mimir-only$/mu,
+    );
+    for (const name of [
+        "gate-cache",
+        "db-cache",
+        "unit-shard-cache",
+        "db-shard-cache",
+        "browser-shard-cache",
+    ]) {
+        assert.equal(
+            runInNewContext(policy, { github: { job: name } }),
+            !name.includes("shard"),
+            name,
+        );
+    }
+    assert.match(gate, /id: upload-mimir\n +if: .*\n +continue-on-error: true/u);
+    assert.match(
+        job("tree-proof"),
+        /id: upload-proof\n +if: .*\n +continue-on-error: true/u,
+    );
+});
+
+await test("PR cache routing, skipped shards and rejected push proofs", () => {
+    const { source, evaluate } = ciJobConditions();
     const inputs = {
         "main-tree-skip": true,
         "skip-docs-only": true,
@@ -1197,6 +1336,20 @@ await test("prepare rejects invalid labels before dispatch, including Mimir-only
         .matchAll(/^ {4}([\w-]+):$/gmu)) {
         if (name === "tree-proof") continue;
         const job = workflow.job(name);
+        if (name === "check") {
+            assert.match(
+                job,
+                /^ {8}runs-on: blacksmith-4vcpu-ubuntu-2404-arm$/mu,
+            );
+            continue;
+        }
+        if (name === "pr-metadata") {
+            assert.match(
+                job,
+                /^ {8}uses: \.\/\.github\/workflows\/pr-metadata\.yml$/mu,
+            );
+            continue;
+        }
         assert.match(job, /^ {8}needs:([ \n]|\[)+tree-proof\b/mu, name);
         assert.match(
             job,
@@ -2580,9 +2733,30 @@ await test("readVoyagerCredentials parses secrets.env, rejects malformed input, 
     assert.equal(existsSync(join(bashWorkspace, ".git/dsp-cache-env")), false);
 });
 
-await test("prepare rejects local paths in PR text and commits without echoing them", async () => {
-    const prepare = browserBuildWorkflow().job("tree-proof");
-    const script = prepare.match(
+await test("PR edits check text and commits without cancelling code CI or echoing local paths", async () => {
+    const metadata = readFileSync(
+        new URL("../.github/workflows/pr-metadata.yml", import.meta.url),
+        "utf8",
+    );
+    const caller = readFileSync(
+        new URL("../.github/workflows/ci.yml", import.meta.url),
+        "utf8",
+    );
+    assert.match(
+        metadata,
+        /types: \[opened, synchronize, reopened, ready_for_review, edited\]/u,
+    );
+    assert.match(metadata, /group: pr-metadata-/u);
+    assert.match(metadata, /runs-on: blacksmith-4vcpu-ubuntu-2404-arm/u);
+    assert.doesNotMatch(metadata, /: write|pull_request_target|reusable-ci/u);
+    assert.match(
+        caller,
+        /types: \[opened, synchronize, reopened, ready_for_review\]/u,
+    );
+    assert.match(caller, /group: ci-/u);
+    assert.match(caller, /separate-pr-metadata: true/u);
+    assert.match(caller, /submit-mimir-results: false/u);
+    const script = metadata.match(
         /- name: Check PR and commit text for local paths\n[^]*?script: \|\n((?:^ {22}.*\n)+)/mu,
     )?.[1];
     assert.ok(script);

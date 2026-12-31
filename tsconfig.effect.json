@@ -1,0 +1,407 @@
+{
+    "extends": "@dusk/sindri/tsconfig.effect.json",
+    "compilerOptions": {
+        "plugins": [
+            {
+                "name": "@effect/language-service",
+                "overrides": [
+                    {
+                        "include": ["packages/test-browser/remotes.ts"],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "abortControllerInEffect": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/observability/operation.ts",
+                            "packages/observability/testing.ts",
+                            "packages/test-db/worker.ts",
+                            "packages/test-effect/faults.ts",
+                            "packages/test-reporters/journey.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "deterministicKeys": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/observability/operation.ts",
+                            "packages/observability/testing.ts",
+                            "packages/sindri/command.ts",
+                            "packages/test-artifacts/report-writer.ts",
+                            "packages/test-browser/remote-protocol.ts",
+                            "packages/test-browser/remotes.ts",
+                            "packages/test-browser/request.ts",
+                            "packages/test-browser/totp.ts",
+                            "packages/test-db/scenario.ts",
+                            "packages/test-property/fast-check.ts",
+                            "packages/test-property/index.ts",
+                            "packages/test-property/probe.ts",
+                            "packages/test-reporters/journey.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "effectFnOpportunity": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/dev-stack/supervisor.ts",
+                            "packages/drizzle-effect/index.ts",
+                            "packages/test-db/dev.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "effectTryWithoutCatch": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/sindri/cli.ts",
+                            "packages/test-browser/fakes.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "extendsNativeError": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/dev-stack/cli.ts",
+                            "packages/sindri/changed.ts",
+                            "packages/sindri/cli.ts",
+                            "packages/sindri/heavy-cli.ts",
+                            "packages/test-db/timings.ts",
+                            "packages/test-db/tune-cli.ts",
+                            "packages/test-reporters/prove-cli.ts",
+                            "packages/test-reporters/report-run.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalConsole": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/sindri/cli.ts",
+                            "packages/test-db/worker-resources.db.test.ts",
+                            "packages/test-db/workers.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalConsoleInEffect": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/dev-stack/cli.ts",
+                            "packages/dev-stack/supervisor.ts",
+                            "packages/drizzle-effect/bridge.db.test.ts",
+                            "packages/sindri/quality.ts",
+                            "packages/test-artifacts/fields.ts",
+                            "packages/test-browser/cookies.ts",
+                            "packages/test-browser/fakes.ts",
+                            "packages/test-browser/primitives.test.ts",
+                            "packages/test-browser/remotes.test.ts",
+                            "packages/test-reporters/journey.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalDate": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": ["packages/test-artifacts/report-writer.ts"],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalDateInEffect": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/sindri/cli.ts",
+                            "packages/sindri/command.ts",
+                            "packages/sindri/dependency-graph.ts",
+                            "packages/sindri/graph-checks.ts",
+                            "packages/sindri/native-tools.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalErrorInEffectCatch": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/observability/observability.test.ts",
+                            "packages/sindri/cli.ts",
+                            "packages/sindri/command.ts",
+                            "packages/sindri/dependency-graph.ts",
+                            "packages/sindri/file-selection.ts",
+                            "packages/sindri/graph-checks.ts",
+                            "packages/sindri/local-path-check.ts",
+                            "packages/sindri/native-tools.ts",
+                            "packages/sindri/owner-cycles.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalErrorInEffectFailure": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/dev-stack/lifecycle.db.test.ts",
+                            "packages/dev-stack/supervisor.ts",
+                            "packages/test-browser/remotes.test.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalFetch": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/test-artifacts/push-client.ts",
+                            "packages/test-browser/fakes.ts",
+                            "packages/test-browser/primitives.test.ts",
+                            "packages/test-browser/request.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalFetchInEffect": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/sindri/cli.ts",
+                            "packages/sindri/local-path-check.ts",
+                            "packages/test-artifacts/push-client.ts",
+                            "packages/test-artifacts/report-reader.ts",
+                            "packages/test-artifacts/report-writer.ts",
+                            "packages/test-browser/fakes.ts",
+                            "packages/test-browser/remote-protocol.ts",
+                            "packages/test-reporters/journey.ts",
+                            "packages/test-reporters/playwright.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalJsonInEffect": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/drizzle-effect/bridge.db.test.ts",
+                            "packages/sindri/test/heavy.test.ts",
+                            "packages/test-browser/fakes.ts",
+                            "packages/test-db/locks.ts",
+                            "packages/test-reporters/reporters.test.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalTimers": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/drizzle-effect/connection.ts",
+                            "packages/drizzle-effect/index.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "globalTimersInEffect": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": ["packages/drizzle-effect/index.ts"],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "instanceOfSchema": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/observability/live.ts",
+                            "packages/observability/testing.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "layerMergeAllWithDependencies": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": ["packages/test-reporters/report-run.ts"],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "multipleEffectProvide": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/dev-stack/cli.test.ts",
+                            "packages/dev-stack/cli.ts",
+                            "packages/dev-stack/index.ts",
+                            "packages/dev-stack/lifecycle.db.test.ts",
+                            "packages/dev-stack/process.ts",
+                            "packages/dev-stack/services.db.test.ts",
+                            "packages/dev-stack/services.ts",
+                            "packages/dev-stack/state.ts",
+                            "packages/dev-stack/supervisor.ts",
+                            "packages/dev-stack/test-command.db.test.ts",
+                            "packages/dev-stack/test-command.ts",
+                            "packages/drizzle-effect/connection.ts",
+                            "packages/observability/import-probe.test.ts",
+                            "packages/sindri/changed.ts",
+                            "packages/sindri/cli.ts",
+                            "packages/sindri/command-diagnostics.ts",
+                            "packages/sindri/command.ts",
+                            "packages/sindri/dependency-graph.ts",
+                            "packages/sindri/file-selection.ts",
+                            "packages/sindri/graph-checks.ts",
+                            "packages/sindri/heavy-cli.ts",
+                            "packages/sindri/heavy.ts",
+                            "packages/sindri/knip-cli.ts",
+                            "packages/sindri/local-path-check.ts",
+                            "packages/sindri/native-tools.ts",
+                            "packages/sindri/owner-cycles.ts",
+                            "packages/sindri/oxlint-plugin/rules/shared.ts",
+                            "packages/sindri/oxlint-plugin/test-harness.ts",
+                            "packages/sindri/quality.ts",
+                            "packages/sindri/test/changed.test.ts",
+                            "packages/sindri/test/heavy.test.ts",
+                            "packages/sindri/test/quality.test.ts",
+                            "packages/test-artifacts/generate-schema.ts",
+                            "packages/test-artifacts/push-transport.test.ts",
+                            "packages/test-artifacts/push.test.ts",
+                            "packages/test-artifacts/report-writer.ts",
+                            "packages/test-artifacts/report.test.ts",
+                            "packages/test-artifacts/schema.test.ts",
+                            "packages/test-browser/fakes.ts",
+                            "packages/test-browser/remote-protocol.ts",
+                            "packages/test-browser/remotes.test.ts",
+                            "packages/test-browser/sveltekit.ts",
+                            "packages/test-browser/totp.ts",
+                            "packages/test-db/cleanup.db.test.ts",
+                            "packages/test-db/scenario.db.test.ts",
+                            "packages/test-db/scenario.ts",
+                            "packages/test-db/sql.db.test.ts",
+                            "packages/test-db/tune.test.ts",
+                            "packages/test-db/workers.test.ts",
+                            "packages/test-db/workers.ts",
+                            "packages/test-reporters/playwright.ts",
+                            "packages/test-reporters/prove-cli.ts",
+                            "packages/test-reporters/prove.test.ts",
+                            "packages/test-reporters/report-run.ts",
+                            "packages/test-reporters/reporters.test.ts",
+                            "packages/test-reporters/vitest.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "nodeBuiltinImport": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": ["packages/drizzle-effect/index.ts"],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "overriddenSchemaConstructor": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/drizzle-effect/connection.ts",
+                            "packages/observability/observability.test.ts",
+                            "packages/sindri/config-error.ts",
+                            "packages/sindri/layers.ts",
+                            "packages/test-artifacts/push-client.ts",
+                            "packages/test-artifacts/report-reader.ts",
+                            "packages/test-artifacts/report-writer.ts",
+                            "packages/test-browser/fakes.ts",
+                            "packages/test-browser/playwright.ts",
+                            "packages/test-browser/remote-protocol.ts",
+                            "packages/test-browser/request.ts",
+                            "packages/test-browser/totp.ts",
+                            "packages/test-db/postgres.ts",
+                            "packages/test-db/redis.ts",
+                            "packages/test-db/reset.ts",
+                            "packages/test-db/target.ts",
+                            "packages/test-property/fast-check.ts",
+                            "packages/test-property/index.ts",
+                            "packages/test-property/probe.ts",
+                            "packages/test-reporters/journey.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "preferSchemaTaggedError": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": ["packages/test-artifacts/push.test.ts"],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "preferTypedSchemaDecoder": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/sindri/file-selection.ts",
+                            "packages/sindri/local-path-check.ts",
+                            "packages/sindri/owner-cycles.ts",
+                            "packages/test-db/reset.ts",
+                            "packages/test-db/worker.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "processEnvInEffect": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": [
+                            "packages/test-artifacts/push-transport.test.ts",
+                            "packages/test-db/cleanup.db.test.ts",
+                            "packages/test-db/locks.db.test.ts",
+                            "packages/test-db/postgres.db.test.ts"
+                        ],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "runEffectInsideEffect": "off"
+                            }
+                        }
+                    },
+                    {
+                        "include": ["packages/test-artifacts/report-reader.ts"],
+                        "options": {
+                            "diagnosticSeverity": {
+                                "tryCatchInEffectGen": "off"
+                            }
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+}

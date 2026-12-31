@@ -12,6 +12,7 @@ Add it as a `workspace:*` development dependency. Install `@playwright/test` for
 | `@dusk/test-browser/fakes`     | Local S3 object storage and a scripted HTTP stub                      |
 | `@dusk/test-browser/sveltekit` | Test-route guard and an in-memory SvelteKit cookie jar                |
 | `@dusk/test-browser/remotes`   | Intercept or invoke SvelteKit remote functions                        |
+| `@dusk/test-browser/scenarios` | Read scenario reports and build a base/head comparison                |
 
 ## Credential-free requests
 
@@ -138,3 +139,73 @@ const balance = remote("query", "src/lib/accounts.remote.ts", "balance", {
 `invokeRemote(remote, input, { baseURL, actor? })` calls the remote directly, as the actor's session or as a fresh anonymous request. Interception does not see SSR calls, Kit's cached results or direct invocations. Pass `endpoint` for a custom Kit base path and `transport` for custom wire types.
 
 A schema mismatch fails with `RemotePayloadError` (`direction: "input"` or `"output"`). A malformed Kit reply fails with `RemoteProtocolError`. A Playwright failure fails with `PlaywrightError`.
+
+## Prove a scenario
+
+Give the product a `scenarios:prove` script. The product owns app startup, target selection, credentials and teardown. For example, with a product runner at `scripts/run-scenario.ts`:
+
+```json
+{
+    "scripts": {
+        "scenarios:prove": "dsp-prove-scenario --setup 'git submodule update --init --recursive && pnpm install --frozen-lockfile' --run 'bun scripts/run-scenario.ts'"
+    }
+}
+```
+
+```sh
+pnpm run scenarios:prove --base origin/main scenarios/cart.e2e.ts
+```
+
+Commit the scenario first. `dsp-prove-scenario` creates two detached Git worktrees at `--base` and `--head` (default `HEAD`). It runs the optional setup command in each tree, then runs the same command twice from the head tree. Only use trusted commits and commands. Both commands run in Bash with the caller's environment. The runner receives three absolute paths:
+
+| Variable               | Meaning                                                      |
+| ---------------------- | ------------------------------------------------------------ |
+| `DSP_SCENARIO_FILE`    | Committed scenario file from head on both runs               |
+| `DSP_SCENARIO_APP_DIR` | App to launch, first base and then head                      |
+| `DSP_SCENARIO_OUTPUT`  | Fresh directory for this side's `report.json` and `results/` |
+
+Seed state through real APIs or CLIs. Swap only external I/O for [recorded replay](../test-effect/README.md#replay-an-external-service) and disable paid providers. Run exactly one test against the app in `DSP_SCENARIO_APP_DIR`. Write the e2e report below or adapt your runner's report to that shape. Exit 1 for an assertion failure and 0 for a pass. A pass has `status: "passed"` and no `error`. Steps and artifacts may be empty. Use `kind: "video"` for WebM recordings. Paths are relative to `results/`.
+
+```json
+{
+    "run": {
+        "results": [
+            {
+                "titlePath": ["Cart", "Add items"],
+                "attempts": [
+                    {
+                        "status": "failed",
+                        "steps": [
+                            {
+                                "api": "expect",
+                                "label": "Cart total",
+                                "status": "failed"
+                            }
+                        ],
+                        "error": {
+                            "code": "ASSERTION_FAILED",
+                            "message": "Expected 9, received 6"
+                        },
+                        "artifacts": [
+                            { "kind": "screenshot", "path": "001-cart-total.png" }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+}
+```
+
+Each segment of the original `titlePath` must match across both runs. The proof displays a redacted title and omits the raw path. Unselected tests have no attempts and are ignored. A second attempt invalidates the run. Set retries to zero. The first side that cannot run determines the error code.
+
+| Exit | Meaning                                                                                                          |
+| ---- | ---------------------------------------------------------------------------------------------------------------- |
+| 0    | The same test failed with `ASSERTION_FAILED` on base and passed on head                                          |
+| 1    | It passed on base or still failed on head                                                                        |
+| 2    | Setup failed, the report was missing or malformed, the test skipped, or the run did not execute exactly one test |
+| 3    | A locator or harness failed, the runner contradicted the report, or the selected titles differed                 |
+
+Each run creates a fresh directory under `--output` (default `.artifacts/scenarios`). The CLI prints `proof.json` to stdout, including the directory, commit IDs, verdict, steps, screenshot paths and video paths. `proof.md` pairs screenshots by filename label, ignoring numeric prefixes and matching repeats in order. It also links recordings for each side. The proof redacts `token=` values. Keep raw reports, runner output and recordings private until reviewed.
+
+For an existing runner, import `readSide(sha, resultsDir, report, runnerExit)` and `buildProof(base, head, link?)` from `@dusk/test-browser/scenarios`. The optional `link(path)` maps a capture path to its Markdown URL.

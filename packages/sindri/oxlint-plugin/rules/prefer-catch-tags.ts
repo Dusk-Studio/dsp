@@ -1,7 +1,6 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-const MESSAGE =
-    "Catch known tags with `Effect.catchTags({ Tag: handler })`, even for one tag.";
+const MESSAGE = "Use `Effect.catchTags({ Tag: handler })`, even for one tag.";
 
 export default defineRule({
     meta: {
@@ -19,9 +18,13 @@ export default defineRule({
                     return variable.defs.some(
                         (def) =>
                             def.type === "ImportBinding" &&
-                            def.node.type === "ImportNamespaceSpecifier" &&
                             def.parent?.type === "ImportDeclaration" &&
-                            def.parent.source.value === "effect/Effect",
+                            ((def.node.type === "ImportNamespaceSpecifier" &&
+                                def.parent.source.value === "effect/Effect") ||
+                                (def.parent.source.value === "effect" &&
+                                    def.node.type === "ImportSpecifier" &&
+                                    def.node.imported.type === "Identifier" &&
+                                    def.node.imported.name === "Effect")),
                     );
                 }
                 if (scope.upper === null) return false;

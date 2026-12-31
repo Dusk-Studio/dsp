@@ -2,8 +2,11 @@ import { fileURLToPath } from "node:url";
 
 import { configDefaults, type ViteUserConfig } from "vitest/config";
 
+const testDefaults = { retry: 0, allowOnly: !process.env.CI };
+
 export const unitPreset = {
     test: {
+        ...testDefaults,
         include: ["**/*.test.ts"],
         exclude: [
             ...configDefaults.exclude,
@@ -15,6 +18,7 @@ export const unitPreset = {
 
 export const dbPreset = {
     test: {
+        ...testDefaults,
         pool: "forks",
         fileParallelism: true,
         testTimeout: 30_000,
@@ -29,5 +33,9 @@ export const dbPreset = {
 } satisfies ViteUserConfig;
 
 export const externalPreset = {
-    test: { include: ["**/*.external.test.ts"], testTimeout: 30_000 },
+    test: {
+        ...testDefaults,
+        include: ["**/*.external.test.ts"],
+        testTimeout: 30_000,
+    },
 } satisfies ViteUserConfig;

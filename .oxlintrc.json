@@ -14,6 +14,29 @@
                     }
                 ]
             }
-        ]
+        ],
+        "dusk/no-dom-test-environment": "error",
+        "dusk/no-frame-waits-in-browser-tests": "error",
+        "dusk/no-inline-schema-compile": "error",
+        "dusk/no-low-value-comments": "error",
+        "dusk/no-manual-effect-runtime-in-tests": "error",
+        "dusk/no-polling-loop-in-tests": "error",
+        "dusk/no-real-time-wait-in-tests": "error",
+        "dusk/no-test-in-loop": "error",
+        "dusk/no-test-timeout-or-unreasoned-skip": "error",
+        "dusk/no-wall-clock-in-tests": "error",
+        "dusk/prefer-catch-tags": "error",
+        "dusk/prefer-effect-fn": "error",
+        "dusk/require-disposable-render": "error",
+        "dusk/require-suppression-reason": "error"
+    },
+    "jsPlugins": [
+        {
+            "name": "dusk",
+            "specifier": "@dusk/sindri/oxlint-plugin"
+        }
+    ],
+    "options": {
+        "reportUnusedDisableDirectives": "error"
     }
 }

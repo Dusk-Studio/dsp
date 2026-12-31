@@ -1,3 +1,5 @@
+/// <reference types="bun" />
+
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";

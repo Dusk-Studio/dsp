@@ -1,0 +1,52 @@
+name: PR metadata
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened, ready_for_review, edited]
+    workflow_call:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: pr-metadata-${{ github.event.pull_request.number }}
+    cancel-in-progress: true
+
+jobs:
+    metadata:
+        name: PR metadata
+        runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+        timeout-minutes: 5
+        steps:
+            - name: Check out the Sindri path rule
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  repository: ${{ job.workflow_repository }}
+                  ref: ${{ job.workflow_sha }}
+                  path: dsp
+                  sparse-checkout: packages/sindri/local-path.ts
+                  sparse-checkout-cone-mode: false
+                  persist-credentials: false
+            - name: Check PR and commit text for local paths
+              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+              with:
+                  script: |
+                      const { hasLocalPath, localPathMessage } = require('./dsp/packages/sindri/local-path.ts');
+                      const pr = context.payload.pull_request;
+                      if (hasLocalPath(pr.title) || hasLocalPath(pr.body ?? '')) {
+                          core.setFailed('PR title or body: ' + localPathMessage);
+                      }
+                      // pulls.listCommits stops at 250 even with pagination.
+                      const basehead = `${pr.base.sha}...${pr.head.sha}`;
+                      let checked = 0;
+                      for (let page = 1; ; page++) {
+                          const { data } = await github.rest.repos.compareCommitsWithBasehead({
+                              ...context.repo, basehead, page, per_page: 100,
+                          });
+                          for (const { sha, commit } of data.commits) {
+                              if (hasLocalPath(commit.message)) core.setFailed('Commit ' + sha + ': ' + localPathMessage);
+                          }
+                          checked += data.commits.length;
+                          if (checked >= data.total_commits) break;
+                          if (!data.commits.length) throw new Error('Incomplete PR commit comparison');
+                      }

@@ -1,12 +1,14 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, unwrapExpression } from "../utils.ts";
+import { isTestFile, matches, option, stringArray } from "./shared.ts";
+import { getPropertyName, importSource, unwrapExpression } from "./utils.ts";
 
-const TEST_FILE_PATTERN =
-    /(?:(?:^|\/)test\.(?:svelte\.)?[cm]?[jt]sx?$|\.(?:test|spec)\.(?:svelte\.)?[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/u;
-// node:test has no `.each`, so files written against it keep their loops.
-const NODE_TEST_IMPORT_PATTERN = /["']node:test["']/u;
+const WITHOUT_EACH = new Set([
+    "node:test",
+    "@playwright/test",
+    "playwright/test",
+]);
 const TEST_FUNCTIONS = new Set(["describe", "it", "suite", "test"]);
 const EACH_CAPABLE_MODIFIERS = new Set(["effect", "live"]);
 const LOOPS = new Set(["ForStatement", "ForInStatement", "ForOfStatement"]);
@@ -53,14 +55,23 @@ const isInsideLoop = (node: ESTree.Node): boolean => {
 export default defineRule({
     meta: {
         type: "suggestion",
+        schema: [
+            {
+                type: "object",
+                properties: {
+                    playwright: { type: "array", items: { type: "string" } },
+                },
+                additionalProperties: false,
+            },
+        ],
         docs: {
             description:
                 "Disallow declaring tests inside a for loop; use it.each / it.effect.each / describe.each instead.",
         },
     },
     create(context) {
-        if (!TEST_FILE_PATTERN.test(context.filename)) return {};
-        if (NODE_TEST_IMPORT_PATTERN.test(context.sourceCode.text)) return {};
+        if (!isTestFile(context.filename)) return {};
+        const playwright = stringArray(option(context.options, "playwright"));
 
         return {
             CallExpression(node) {
@@ -68,9 +79,23 @@ export default defineRule({
                 if (Option.isNone(name)) return;
                 if (!isInsideLoop(node)) return;
 
+                const callee = node.callee;
+                const root =
+                    callee.type === "MemberExpression" ? callee.object : callee;
+                if (root.type === "Identifier") {
+                    const source = importSource(context.sourceCode, root);
+                    if (source && WITHOUT_EACH.has(source)) return;
+                    if (
+                        root.name === "test" &&
+                        source !== "vitest" &&
+                        source !== "@effect/vitest" &&
+                        matches(context.filename, playwright)
+                    )
+                        return;
+                }
                 context.report({
                     node: node.callee,
-                    message: `Do not call ${name.value}(…) inside a for loop. Use ${name.value}.each(cases)(name, …) instead.`,
+                    message: `Move ${name.value} out of the loop. Use ${name.value}.each(cases)(name, …).`,
                 });
             },
         };

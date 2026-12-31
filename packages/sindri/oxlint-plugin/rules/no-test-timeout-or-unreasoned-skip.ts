@@ -1,10 +1,15 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, unwrapExpression } from "../utils.ts";
+import { isTestFile } from "./shared.ts";
+import {
+    bindingDefinition,
+    importSource,
+    constantResolver,
+    getPropertyName,
+    unwrapExpression,
+} from "./utils.ts";
 
-const TEST_FILE_PATTERN =
-    /(?:(?:^|\/)test\.(?:svelte\.)?[cm]?[jt]sx?$|\.(?:test|spec)\.(?:svelte\.)?[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/u;
 const TEST_FUNCTIONS = new Set(["describe", "it", "suite", "test"]);
 const HOOK_FUNCTIONS = new Set([
     "afterAll",
@@ -21,13 +26,14 @@ const FOCUS_OR_SKIP_FUNCTIONS = new Set([
     "xtest",
 ]);
 const TIMEOUT_OPTIONS = new Set(["retry", "timeout"]);
+const DESCRIBE_OPTIONS = new Set(["timeout", "retries"]);
 const SET_CONFIG_OPTIONS = new Set(["hookTimeout", "retry", "testTimeout"]);
-const QUARANTINE_PATTERN = /quarantine:\s*\S+/u;
+const QUARANTINE_PATTERN = /^\s*quarantine:\s+#[1-9]\d*\s+\S/u;
 
 const TIMEOUT_MESSAGE =
-    "Per-test timeouts and retries hide waits that should be event-driven; the project timeout is the ceiling. Remove the override and await the milestone.";
+    "Remove the timeout or retry override. Await the event under test.";
 const SKIP_MESSAGE =
-    "A skipped test needs a tracking issue in the comment above it: `// quarantine: #1234 <why>`.";
+    "Put // quarantine: #1234 <why> directly above the skipped or focused test.";
 
 // Walks `it.effect.each(cases)` / `describe.skipIf(x)` / `it.layer(L)` down to the
 // identifier that registers the test.
@@ -105,15 +111,22 @@ export default defineRule({
         },
     },
     create(context) {
-        if (!TEST_FILE_PATTERN.test(context.filename)) return {};
-        const checkTimeouts = true;
+        if (!isTestFile(context.filename)) return {};
+
+        const options = constantResolver(context.sourceCode);
 
         const reportUnlessQuarantined = (node: ESTree.Node) => {
-            const comments = context.sourceCode.getCommentsBefore(
-                enclosingStatement(node),
-            );
+            const statement = enclosingStatement(node);
+            const comment = context.sourceCode
+                .getCommentsBefore(statement)
+                .at(-1);
             if (
-                comments.some((comment) => QUARANTINE_PATTERN.test(comment.value))
+                comment?.type === "Line" &&
+                comment.loc.end.line + 1 === statement.loc.start.line &&
+                QUARANTINE_PATTERN.test(comment.value) &&
+                context.sourceCode.lines[comment.loc.start.line - 1]
+                    ?.trimStart()
+                    .startsWith("//")
             )
                 return;
             context.report({ node, message: SKIP_MESSAGE });
@@ -136,8 +149,7 @@ export default defineRule({
                     )
                 ) {
                     if (
-                        checkTimeouts &&
-                        hasOption(node.arguments[0], SET_CONFIG_OPTIONS)
+                        hasOption(options(node.arguments[0]), SET_CONFIG_OPTIONS)
                     ) {
                         context.report({ node, message: TIMEOUT_MESSAGE });
                     }
@@ -148,20 +160,46 @@ export default defineRule({
                     callee.value.type === "Identifier" &&
                     HOOK_FUNCTIONS.has(callee.value.name)
                 ) {
-                    if (checkTimeouts && isNumericLiteral(node.arguments[1])) {
+                    if (isNumericLiteral(node.arguments[1])) {
                         context.report({ node, message: TIMEOUT_MESSAGE });
                     }
                     return;
                 }
 
                 if (!isTestChain(callee.value)) return;
-                const [, second, third] = node.arguments;
+                if (callee.value.type === "MemberExpression") {
+                    const { object, property } = callee.value;
+                    const method = Option.getOrUndefined(
+                        getPropertyName(property),
+                    );
+                    if (
+                        object.type === "Identifier" &&
+                        object.name === "test" &&
+                        (method === "setTimeout" || method === "slow")
+                    ) {
+                        context.report({ node, message: TIMEOUT_MESSAGE });
+                        return;
+                    }
+                    if (
+                        method === "configure" &&
+                        object.type === "MemberExpression" &&
+                        Option.contains(
+                            getPropertyName(object.property),
+                            "describe",
+                        ) &&
+                        hasOption(options(node.arguments[0]), DESCRIBE_OPTIONS)
+                    ) {
+                        context.report({ node, message: TIMEOUT_MESSAGE });
+                        return;
+                    }
+                }
+                const second = options(node.arguments[1]);
+                const third = options(node.arguments[2]);
                 // `test(name, { timeout }, fn)` is the options-first spelling of the same override.
                 if (
-                    checkTimeouts &&
-                    (isNumericLiteral(third) ||
-                        hasOption(third, TIMEOUT_OPTIONS) ||
-                        hasOption(second, TIMEOUT_OPTIONS))
+                    isNumericLiteral(third) ||
+                    hasOption(third, TIMEOUT_OPTIONS) ||
+                    hasOption(second, TIMEOUT_OPTIONS)
                 ) {
                     context.report({ node, message: TIMEOUT_MESSAGE });
                 }
@@ -179,6 +217,11 @@ export default defineRule({
                 const parent = node.parent;
                 if (parent?.type !== "CallExpression" || parent.callee !== node)
                     return;
+                if (bindingDefinition(context.sourceCode, node)) {
+                    const source = importSource(context.sourceCode, node);
+                    if (source !== "vitest" && source !== "@effect/vitest")
+                        return;
+                }
                 reportUnlessQuarantined(node);
             },
             MemberExpression(node) {

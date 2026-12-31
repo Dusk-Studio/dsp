@@ -60,11 +60,11 @@ function baseUrl(value: string) {
     return Effect.succeed(url.href.replace(/\/+$/u, ""));
 }
 
+const hasNetworkCode = Schema.is(Schema.Struct({ code: Schema.String }));
+
 function networkFailure(error: unknown): boolean {
     if (!(error instanceof Error)) return false;
-    const code = Schema.is(Schema.Struct({ code: Schema.String }))(error)
-        ? error.code
-        : undefined;
+    const code = hasNetworkCode(error) ? error.code : undefined;
     return (
         [
             "ECONNREFUSED",
@@ -120,14 +120,15 @@ const request = Effect.fnUntraced(function* (
                       retryable: networkFailure(error),
                   }),
     }).pipe(
-        Effect.timeout(`${seconds} seconds`),
-        Effect.catchTag("TimeoutError", () =>
-            Effect.fail(
-                new PushError({
-                    message: `${stage}: timed out after ${seconds}s`,
-                }),
-            ),
-        ),
+        Effect.timeoutOrElse({
+            duration: `${seconds} seconds`,
+            orElse: () =>
+                Effect.fail(
+                    new PushError({
+                        message: `${stage}: timed out after ${seconds}s`,
+                    }),
+                ),
+        }),
         Effect.retry({
             times: 2,
             schedule: Schedule.exponential("1 second"),

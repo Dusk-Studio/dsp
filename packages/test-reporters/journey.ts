@@ -519,8 +519,7 @@ export const test = base.extend<{
     journey: JourneyExecutor;
     journeyContextCreated: (context: BrowserContext) => void;
 }>({
-    // Playwright requires fixture dependencies to use object destructuring.
-    // eslint-disable-next-line no-empty-pattern
+    // eslint-disable-next-line no-empty-pattern -- Playwright parses fixture dependencies from object destructuring.
     journeyContextCreated: async ({}, use) => {
         await use(() => {});
     },

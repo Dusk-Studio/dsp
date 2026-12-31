@@ -76,11 +76,13 @@ never inherit the locks. Both slots free when the command exits or the wrapper d
 
 ## CI checks
 
-Shared CI checks PR titles, bodies and commit messages for local paths before docs-only selection. Include `edited` in product callers so title and body edits rerun the check.
-
 CI scope comes from changed paths. `scripts/ci.mjs` runs affected test packages, and Markdown-only changes skip installation and checks. Risk labels never select a CI lane.
 
-Use the primary `ci.yml` workflow on `[opened, synchronize, reopened, ready_for_review, edited]` and pushes to integration branches. DSP calls its reusable workflow from the same commit; product callers pin it to the DSP submodule commit. Fork PRs never receive Turbo cache credentials.
+Keep PR text edits out of code CI. DSP runs [PR metadata](.github/workflows/pr-metadata.yml) in its own concurrency group to check titles, bodies and commit messages for local paths, even on Markdown-only PRs. Product callers pin all reusable workflows to the DSP submodule commit. Fork PRs never receive Turbo cache credentials.
+
+1. Add a separate workflow on `pull_request` types `[opened, synchronize, reopened, ready_for_review, edited]`. Call `Dusk-Studio/dsp/.github/workflows/pr-metadata.yml@<pin>` with `contents: read`. Keep its concurrency separate from CI.
+2. Set `separate-pr-metadata: true` in [ci.yml](.github/workflows/ci.yml) and remove `edited` from its triggers. Keep `[opened, synchronize, reopened, ready_for_review]` and pushes to integration branches. Until the split, keep `edited` in CI. The reusable workflow calls the metadata check itself by default.
+3. Require the metadata job and the single code check `ci / Check` in branch protection (the prefix is the caller job name). `Check` uses `always()` so a cancellation or unexplained skip fails the check. It requires preparation and every selected gate, plan, shard and fan-in. Add new verification jobs to its `needs` and selection logic. Docs-only changes, confirmed tree reuse, tool mode, drafts, empty selections and alternative cache routes can skip only their corresponding jobs.
 
 Tool repos set `tool-mode: true` and supply `pnpm ci:gate` and `pnpm ci:db`. Tool mode runs one gate job and Mimir submission. Product mode has gate, DB, browser and unit shards (running in parallel with gate even when `unit-shards` is 1). Preserve the shard and cache contracts when changing their selection.
 
@@ -95,7 +97,9 @@ DSP owns the one [review policy](docs/agent/review.md). Products keep only decis
 
 Mimir CI submissions always go to `https://mimir.infuturistic.com`. Omit `mimir-url` in callers. If supplied, it must match that origin exactly, with an optional trailing slash. The submission job rejects other destinations before fetching the ingest key.
 
-Mimir submission runs inline by default. To report after CI, set `submit-mimir-results: false` on the CI call and add a separate `workflow_run: completed` caller like [.github/workflows/mimir.yml](.github/workflows/mimir.yml). Products accept same-repository CI runs, including failed runs and PRs. Pin both workflow calls and the submodule together. Pass the triggering run ID as `mimir-run-id` to skip verification and read that attempt's voyager0 handoffs. The reporter checks out only trusted DSP code and preserves the source jobs, branch and DSP revision. Rerun the reporting workflow to retry delivery.
+Mimir submission runs inline by default. `Check` excludes tree marking, Mimir staging and delivery. A failed Mimir upload leaves verification intact. If the tree proof report cannot be uploaded, the push runs full CI. Required shard handoffs and credential cleanup still fail the job on error.
+
+To report after CI, set `submit-mimir-results: false` on the CI call and add a separate `workflow_run: completed` caller like [.github/workflows/mimir.yml](.github/workflows/mimir.yml). Products accept same-repository CI runs, including failed runs and PRs. Pass the triggering run ID as `mimir-run-id` to skip verification and read that attempt's voyager0 handoffs. The reporter checks out only trusted DSP code and preserves the source jobs, branch and DSP revision. Rerun the reporting workflow to retry delivery.
 
 Callers supply `runner` and `postgres`. Use the caller's Blacksmith label for `runner` (it must give each job a fresh, ephemeral VM). Optional `gate-runner`, `unit-runner`, `db-runner`, and `browser-runner` override `runner` per heavy job group. The prepare job always validates labels on `blacksmith-4vcpu-ubuntu-2404-arm`, including for Mimir-only calls. Empty `runner` or `light-runner` inputs and labels outside `blacksmith-*` fail before dispatch. Empty optional overrides inherit `runner`. Fan-in (`browser`, `unit`, aggregate `db`), `mark-tree`, and OIDC Mimir submission jobs run on `light-runner` (default `blacksmith-4vcpu-ubuntu-2404-arm`). The Blacksmith GitHub App must cover the caller repository. For public repositories such as DSP, enable `Public repositories on runner groups` in the organization's Blacksmith settings. Blacksmith reapplies that setting to GitHub every three hours, so edits made only in GitHub revert.
 

@@ -47,3 +47,70 @@ layer(deterministicIds({ idTag: Ids, prefix: "doc" }), { buildPerTest: true })(
 - `faultCellName(cell)` labels a cell for `it.effect.each`.
 
 The matrix invariant belongs to the product: after a faulted run, state is untouched or fully committed, and a retry with the same idempotency key converges to the clean run's state.
+
+## Replay an external service
+
+Keep the product's parser, workflow, storage and consumer running. Replay at the transport boundary. The product owns the recordings, protocol checks and driver. Strip credentials and private data before saving fixtures.
+
+`yield* decodeReplayNdjson(text)` reads one `transcript_start` header followed by entries in wire order. Blank lines are ignored. `ReplayDecodeError.lineNumber` counts physical lines from one, including blanks. The exported Effect schemas are `ReplayTranscriptHeader`, `ReplayEntry` and `ReplayTranscript`.
+
+```ndjson
+{"type":"transcript_start","provider":"files","protocol":"stdio","version":"1","scenario":"read"}
+{"type":"expect_outbound","frame":{"cwd":"<workspace>","method":"read"}}
+{"type":"emit_inbound","frame":{"chunk":"hello"}}
+{"type":"emit_inbound","label":"end","frame":{"done":true}}
+{"type":"runtime_exit","status":"success"}
+```
+
+Header fields are nonempty trimmed strings. An optional `metadata` object can hold product details. Both frame entries take a JSON value and an optional label. Inbound entries may also specify a nonnegative integer `afterMs` for the driver. Exit status is `success`, `error` or `cancelled`, with optional JSON `error` details. Unknown fields fail decoding so a mistyped label cannot silently skip a gate.
+
+`materializeReplayTranscriptWorkspace(transcript, directory)` returns a new transcript with each exact `"<workspace>"` value in outbound frames replaced, including values nested in arrays and objects. Embedded text, inbound frames and metadata stay intact.
+
+### Interrupt a stream at a known frame
+
+Call `yield* gate.beforeEmit(entry.label)` directly before the driver delivers each inbound frame. Unselected frames pass through. Each selected label pauses until its first release. Duplicate labels in the gate configuration die immediately.
+
+```ts
+import { assert, it } from "@effect/vitest";
+import { Effect, Fiber } from "effect";
+import { decodeReplayNdjson, makeReplayGate } from "@dusk/test-effect";
+
+it.effect("keeps the delivered chunk when stopped before the final frame", () =>
+    Effect.gen(function* () {
+        const transcript = yield* decodeReplayNdjson(recording);
+        const gate = yield* makeReplayGate(["end"]);
+        const reader = yield* readThroughTransport(transcript, gate).pipe(
+            Effect.ensuring(gate.releaseAll),
+            Effect.forkChild,
+        );
+        assert.isTrue(yield* gate.waitForReached("end"));
+        yield* waitForStoredChunk("hello");
+        yield* Fiber.interrupt(reader);
+        assert.deepStrictEqual(yield* readStoredChunks, ["hello"]);
+    }),
+);
+```
+
+For normal completion, call `yield* gate.release("end")` and join the reader. Release returns false for repeated or unknown labels. `gate.releaseAll` opens all gates and resolves outstanding waits for skipped labels with false. This lets a driver that exits early wake its test. `waitForReached` also returns false for unknown labels.
+
+### Catch unexpected calls and inspect spans
+
+Assign `unexpected("storage.remove")` to an unused host method. Calling it returns `Effect.die("Unexpected storage.remove")`, so a new dependency cannot silently succeed. Product host layers own the real operations.
+
+Use a fresh `makeTestTracer()` per test. `trace` enables tracing for the enclosed effect. `query(name)` returns completed spans in start order, including failed and interrupted operations. `assertAttributes` checks the supplied keys on **every** matching span and fails if none completed. Use persisted results for the outcome and spans for work that the result cannot show, such as a write budget.
+
+```ts
+it.effect("writes four drafts in two batches", () =>
+    Effect.gen(function* () {
+        const capture = makeTestTracer();
+        yield* saveDrafts.pipe(capture.trace);
+        assert.strictEqual(yield* storedDraftCount, 4);
+        capture.assertCount("storage.write", 2);
+        capture.assertAttributes("storage.write", { table: "drafts" });
+        const sizes = capture
+            .query("storage.write")
+            .map((span) => span.attributes.get("rows"));
+        assert.deepStrictEqual(sizes, [3, 1]);
+    }),
+);
+```

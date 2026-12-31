@@ -32,6 +32,8 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
     test: {
+        retry: 0,
+        allowOnly: !process.env.CI,
         reporters: ["default", new MimirReporter({ suite: "logic-unit" })],
     },
 });
@@ -47,6 +49,8 @@ For case errors, the reporter keeps a supplied location. Otherwise it uses the f
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
+    retries: 0,
+    forbidOnly: Boolean(process.env.CI),
     reporter: [["list"], ["@dusk/test-reporters/playwright"]],
     projects: [{ name: "journeys", use: { baseURL: "http://localhost:5173" } }],
 });

@@ -1,10 +1,9 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
-import { getPropertyName, isIdentifier, unwrapExpression } from "../utils.ts";
+import { isTestFile } from "./shared.ts";
+import { getPropertyName, isIdentifier, unwrapExpression } from "./utils.ts";
 
-const TEST_FILE_PATTERN =
-    /(?:(?:^|\/)test\.(?:svelte\.)?[cm]?[jt]sx?$|\.(?:test|spec)\.(?:svelte\.)?[cm]?[jt]sx?$|(?:^|\/)(?:test|tests|__tests__)\/)/u;
 const WALL_CLOCK_CALLS = new Set([
     "Date.now",
     "performance.now",
@@ -22,7 +21,7 @@ const MOCK_METHODS = new Set([
 ]);
 
 const MESSAGE =
-    "Wall-clock reading in a test; elapsed-time assertions pass or fail with runner load. Use TestClock/`Clock` under `it.effect`, `vi.setSystemTime`, or a fixed epoch. Benchmarks live behind an env gate.";
+    "Use Clock under it.effect or a fixed epoch. Runner load changes elapsed time.";
 
 const isStringLiteral = (node: unknown) =>
     Option.exists(
@@ -95,7 +94,7 @@ export default defineRule({
         },
     },
     create(context) {
-        if (!TEST_FILE_PATTERN.test(context.filename)) return {};
+        if (!isTestFile(context.filename)) return {};
 
         return {
             CallExpression(node) {
