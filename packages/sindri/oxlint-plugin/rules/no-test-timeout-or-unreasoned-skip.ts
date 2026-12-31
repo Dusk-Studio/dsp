@@ -2,7 +2,13 @@ import { defineRule, type ESTree } from "@oxlint/plugins";
 import * as Option from "effect/Option";
 
 import { isTestFile } from "./shared.ts";
-import { getPropertyName, unwrapExpression } from "./utils.ts";
+import {
+    bindingDefinition,
+    importSource,
+    constantResolver,
+    getPropertyName,
+    unwrapExpression,
+} from "./utils.ts";
 
 const TEST_FUNCTIONS = new Set(["describe", "it", "suite", "test"]);
 const HOOK_FUNCTIONS = new Set([
@@ -20,6 +26,7 @@ const FOCUS_OR_SKIP_FUNCTIONS = new Set([
     "xtest",
 ]);
 const TIMEOUT_OPTIONS = new Set(["retry", "timeout"]);
+const DESCRIBE_OPTIONS = new Set(["timeout", "retries"]);
 const SET_CONFIG_OPTIONS = new Set(["hookTimeout", "retry", "testTimeout"]);
 const QUARANTINE_PATTERN = /^\s*quarantine:\s+#[1-9]\d*\s+\S/u;
 
@@ -106,6 +113,8 @@ export default defineRule({
     create(context) {
         if (!isTestFile(context.filename)) return {};
 
+        const options = constantResolver(context.sourceCode);
+
         const reportUnlessQuarantined = (node: ESTree.Node) => {
             const statement = enclosingStatement(node);
             const comment = context.sourceCode
@@ -139,7 +148,9 @@ export default defineRule({
                         (name) => name === "setConfig",
                     )
                 ) {
-                    if (hasOption(node.arguments[0], SET_CONFIG_OPTIONS)) {
+                    if (
+                        hasOption(options(node.arguments[0]), SET_CONFIG_OPTIONS)
+                    ) {
                         context.report({ node, message: TIMEOUT_MESSAGE });
                     }
                     return;
@@ -156,7 +167,34 @@ export default defineRule({
                 }
 
                 if (!isTestChain(callee.value)) return;
-                const [, second, third] = node.arguments;
+                if (callee.value.type === "MemberExpression") {
+                    const { object, property } = callee.value;
+                    const method = Option.getOrUndefined(
+                        getPropertyName(property),
+                    );
+                    if (
+                        object.type === "Identifier" &&
+                        object.name === "test" &&
+                        (method === "setTimeout" || method === "slow")
+                    ) {
+                        context.report({ node, message: TIMEOUT_MESSAGE });
+                        return;
+                    }
+                    if (
+                        method === "configure" &&
+                        object.type === "MemberExpression" &&
+                        Option.contains(
+                            getPropertyName(object.property),
+                            "describe",
+                        ) &&
+                        hasOption(options(node.arguments[0]), DESCRIBE_OPTIONS)
+                    ) {
+                        context.report({ node, message: TIMEOUT_MESSAGE });
+                        return;
+                    }
+                }
+                const second = options(node.arguments[1]);
+                const third = options(node.arguments[2]);
                 // `test(name, { timeout }, fn)` is the options-first spelling of the same override.
                 if (
                     isNumericLiteral(third) ||
@@ -179,6 +217,11 @@ export default defineRule({
                 const parent = node.parent;
                 if (parent?.type !== "CallExpression" || parent.callee !== node)
                     return;
+                if (bindingDefinition(context.sourceCode, node)) {
+                    const source = importSource(context.sourceCode, node);
+                    if (source !== "vitest" && source !== "@effect/vitest")
+                        return;
+                }
                 reportUnlessQuarantined(node);
             },
             MemberExpression(node) {

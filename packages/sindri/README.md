@@ -311,11 +311,11 @@ Paths in options are globs relative to the oxlint working directory. Test rules 
 - `dusk/no-global-process-runtime`: keep `Effect.run*` and `ManagedRuntime.make` in paths listed by `allow`.
 - `dusk/no-manual-effect-runtime-in-tests`: use `@effect/vitest` and test layers. `maxOccurrences` sets the per-file limit. Existing `ceilings` maps still apply to matching globs. The tighter limit wins when both are set.
 - `dusk/no-wall-clock-in-tests`: use a controlled clock.
-- `dusk/no-real-time-wait-in-tests`: wait for a milestone instead of a real timer.
+- `dusk/no-real-time-wait-in-tests`: wait for a milestone or a locator assertion. Playwright `waitForTimeout` sleeps fail. An Effect sleep needs a clock driver in the same test.
 - `dusk/no-polling-loop-in-tests`: wait for a signal instead of polling.
-- `dusk/no-test-timeout-or-unreasoned-skip`: remove per-test timeouts and retries; place `// quarantine: #1234 <why>` immediately above a skipped, focused or todo registration. A bare issue number fails. CI still rejects focused tests.
-- `dusk/no-test-in-loop`: use `.each` for generated test cases.
-- `dusk/no-dom-test-environment`: remove environment pragmas and jsdom or happy-dom imports. Run browser behavior in Chromium.
+- `dusk/no-test-timeout-or-unreasoned-skip`: remove per-test timeouts and retries, including named options and Playwright `test.setTimeout`, `test.slow` and `test.describe.configure` timeout or retries. Locator deadlines and project defaults stay available. Place `// quarantine: #1234 <why>` immediately above a skipped, focused or todo registration. A bare issue number fails. CI still rejects focused tests.
+- `dusk/no-test-in-loop`: use `.each` for generated Vitest cases. Direct imports from `node:test` and Playwright can loop. For Playwright fixture modules use `"dusk/no-test-in-loop": ["error", { "playwright": ["tests/e2e/**/*.spec.ts"] }]`. Direct Vitest imports still require `.each`.
+- `dusk/no-dom-test-environment`: remove environment pragmas, jsdom or happy-dom imports and emulator `test.environment` settings in Vite and Vitest configs, including named configs like `vitest.unit.config.ts`. Run browser behavior in Chromium.
 - `dusk/no-frame-waits-in-browser-tests`: wait for observable UI state. Browser tests reject frame, transition and timer waits.
 - `dusk/require-disposable-render`: acquire the screen with `await using screen = await render(...)`. Keep fixtures test-local and dispatch real input outside `act`. Both browser rules apply to `*.browser.test.*` and `*.browser.spec.*`.
 - `dusk/no-inline-schema-compile`: hoist immediately applied static schema codecs to module scope. Runtime-selected schemas can stay local.

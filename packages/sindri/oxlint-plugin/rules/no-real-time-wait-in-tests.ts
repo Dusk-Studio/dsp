@@ -106,10 +106,14 @@ const excludesTestServices = (chain: CalleeChain) =>
 
 // The clock a call runs on: the nearest enclosing test call decides, and an enclosing
 // `it.layer(_, { excludeTestServices: true })` block strips the TestClock from `it.effect`.
-const enclosingTester = (node: ESTree.Node): Option.Option<Tester> => {
+interface TestScope {
+    readonly kind: Tester;
+    readonly call: ESTree.CallExpression;
+}
+const enclosingTester = (node: ESTree.Node): TestScope | undefined => {
     let child: ESTree.Node = node;
     let current = node.parent;
-    let tester: Option.Option<Tester> = Option.none();
+    let tester: TestScope | undefined;
     while (current) {
         if (
             current.type === "CallExpression" &&
@@ -117,15 +121,17 @@ const enclosingTester = (node: ESTree.Node): Option.Option<Tester> => {
         ) {
             const chain = calleeChain(current.callee);
             if (Option.isSome(chain)) {
-                if (Option.isNone(tester)) {
-                    tester = testerKind(chain.value);
-                    if (Option.isSome(tester) && tester.value !== "effect")
-                        return tester;
+                if (!tester) {
+                    const kind = testerKind(chain.value);
+                    if (Option.isSome(kind)) {
+                        tester = { kind: kind.value, call: current };
+                        if (tester.kind !== "effect") return tester;
+                    }
                 } else if (
                     isLayerBlock(chain.value) &&
                     excludesTestServices(chain.value)
                 ) {
-                    return Option.some("live");
+                    return { ...tester, kind: "live" };
                 }
             }
         }
@@ -211,10 +217,11 @@ export default defineRule({
     },
     create(context) {
         if (!isTestFile(context.filename)) return {};
-        let drivesTestClock = false;
-        // Whether the file drives the TestClock is only known after the whole file is walked.
-        const untilDrivenReports: Array<{ node: ESTree.Node; message: string }> =
-            [];
+        const drivers = new Set<ESTree.CallExpression | undefined>();
+        const pending: Array<{
+            node: ESTree.Node;
+            test?: ESTree.CallExpression;
+        }> = [];
         const timerPromiseLocals = new Set<string>();
         const timerPromiseNamespaces = new Set<string>();
 
@@ -270,18 +277,30 @@ export default defineRule({
                 ) {
                     const tester = enclosingTester(node);
                     reportFor(
-                        Option.isSome(tester) && tester.value === "effect"
+                        tester?.kind === "effect"
                             ? `${REAL_CLOCK_MESSAGE} ${MIXED_CLOCK_MESSAGE}`
                             : REAL_CLOCK_MESSAGE,
                     );
                     return;
                 }
 
+                if (
+                    node.callee.type === "MemberExpression" &&
+                    Option.contains(
+                        getPropertyName(node.callee.property),
+                        "waitForTimeout",
+                    )
+                ) {
+                    reportFor(
+                        "Replace waitForTimeout with a locator assertion or an app event.",
+                    );
+                    return;
+                }
                 const name = memberCallName(node.callee);
                 if (Option.isNone(name)) return;
                 const [object, property] = name.value;
                 if (object === "TestClock" && TEST_CLOCK_DRIVERS.has(property)) {
-                    drivesTestClock = true;
+                    drivers.add(enclosingTester(node)?.call);
                     return;
                 }
                 const isSleep = object === "Effect" && property === "sleep";
@@ -292,31 +311,32 @@ export default defineRule({
                 if (!isWait) return;
 
                 const tester = enclosingTester(node);
-                if (Option.isNone(tester)) {
+                if (!tester) {
                     // A shared helper can serve TestClock tests, so only report it when nothing in
                     // the file drives the TestClock or it polls in a loop, which only a real clock ends.
                     if (isPollingLoopStep(node)) {
                         reportFor(REAL_CLOCK_MESSAGE);
                     } else {
-                        untilDrivenReports.push({
-                            node: node.callee,
-                            message: REAL_CLOCK_MESSAGE,
-                        });
+                        pending.push({ node: node.callee });
                     }
                     return;
                 }
-                if (tester.value !== "effect") {
+                if (tester.kind !== "effect") {
                     reportFor(REAL_CLOCK_MESSAGE);
                 } else if (isSleep) {
-                    untilDrivenReports.push({
-                        node: node.callee,
-                        message: UNDRIVEN_TEST_CLOCK_MESSAGE,
-                    });
+                    pending.push({ node: node.callee, test: tester.call });
                 }
             },
             "Program:exit"() {
-                if (drivesTestClock) return;
-                for (const report of untilDrivenReports) context.report(report);
+                for (const { node, test } of pending) {
+                    if (test ? drivers.has(test) : drivers.size > 0) continue;
+                    context.report({
+                        node,
+                        message: test
+                            ? UNDRIVEN_TEST_CLOCK_MESSAGE
+                            : REAL_CLOCK_MESSAGE,
+                    });
+                }
             },
         };
     },

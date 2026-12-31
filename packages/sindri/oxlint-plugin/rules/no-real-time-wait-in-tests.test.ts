@@ -31,3 +31,46 @@ it("allows driven sleeps, event signals and callback timers", () =>
     `,
         false,
     ));
+
+it("rejects an undriven sleep even when the previous test moved its own clock", () =>
+    expectLint(
+        rule,
+        `
+        it.effect("driven", () => Effect.gen(function* () {
+            yield* Effect.forkChild(Effect.sleep(10));
+            yield* TestClock.adjust(10);
+        }));
+        it.effect("stuck", () => Effect.sleep(10));
+    `,
+        true,
+    ));
+
+it("allows a shared helper when the caller drives its clock", () =>
+    expectLint(
+        rule,
+        `
+        const delay = () => Effect.sleep(10);
+        it.effect("driven", () => Effect.gen(function* () {
+            yield* Effect.forkChild(delay());
+            yield* TestClock.setTime(10);
+        }));
+    `,
+        false,
+    ));
+
+it.each([
+    ["cart.spec.ts", "await page.waitForTimeout(100)"],
+    ["tests/motion.ts", "await tab.waitForTimeout(100)"],
+    ["tests/pages/cart.ts", "await this.page.waitForTimeout(100)"],
+])("rejects Playwright sleeps in %s", (file, source) =>
+    expectLint(rule, source, true, [], file),
+);
+
+it("allows real motion samples and locator deadlines", () =>
+    expectLint(
+        rule,
+        'await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve(scrollY)))); await tab.locator("main").waitFor({ timeout: 1000 })',
+        false,
+        [],
+        "motion.spec.ts",
+    ));
