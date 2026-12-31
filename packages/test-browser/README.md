@@ -197,7 +197,7 @@ Seed state through real APIs or CLIs. Swap only external I/O for [recorded repla
 }
 ```
 
-Unselected tests have no attempts and are ignored. A second attempt invalidates the run. Set retries to zero. The first side that cannot run determines the error code.
+Each segment of the original `titlePath` must match across both runs. The proof displays a redacted title and omits the raw path. Unselected tests have no attempts and are ignored. A second attempt invalidates the run. Set retries to zero. The first side that cannot run determines the error code.
 
 | Exit | Meaning                                                                                                          |
 | ---- | ---------------------------------------------------------------------------------------------------------------- |

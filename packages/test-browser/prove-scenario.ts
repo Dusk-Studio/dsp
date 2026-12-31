@@ -1,50 +1,58 @@
 #!/usr/bin/env bun
-import { execFileSync, spawnSync } from "node:child_process";
-import {
-    mkdirSync,
-    mkdtempDisposableSync,
-    mkdtempSync,
-    readFileSync,
-    realpathSync,
-    statSync,
-    writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Effect, FileSystem, Path, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { buildProof, readSide } from "./scenarios.ts";
 
-function git(...args: string[]) {
-    return execFileSync("git", args, { encoding: "utf8" }).trim();
-}
+const git = Effect.fn("scenario.git")(function* (args: string[]) {
+    const child = yield* ChildProcess.make("git", args, {
+        stdin: "ignore",
+        stderr: "inherit",
+    });
+    const output = yield* child.stdout.pipe(Stream.decodeText(), Stream.mkString);
+    const status = yield* child.exitCode;
+    if (status !== 0)
+        return yield* Effect.fail(`git ${args[0]} exited ${status}`);
+    return output.trim();
+}, Effect.scoped);
 
-function checkout(dir: string, revision: string) {
-    const sha = git(
+const checkout = Effect.fn("scenario.checkout")(function* (
+    dir: string,
+    revision: string,
+) {
+    const sha = yield* git([
         "rev-parse",
         "--verify",
         "--end-of-options",
         `${revision}^{commit}`,
+    ]);
+    yield* Effect.acquireRelease(
+        git(["worktree", "add", "--quiet", "--detach", dir, sha]),
+        () => git(["worktree", "remove", "--force", dir]).pipe(Effect.orDie),
     );
-    git("worktree", "add", "--quiet", "--detach", dir, sha);
-    return {
-        dir,
-        sha,
-        [Symbol.dispose]() {
-            git("worktree", "remove", "--force", dir);
-        },
-    };
-}
+    return { dir, sha };
+});
 
-function report(path: string): unknown {
-    try {
-        return JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-        return undefined;
-    }
-}
+const shell = (cwd: string, script: string, env?: Record<string, string>) =>
+    ChildProcess.make("bash", ["-eo", "pipefail", "-c", `exec >&2\n${script}`], {
+        cwd,
+        env,
+        extendEnv: true,
+        stdin: "ignore",
+        stdout: "inherit",
+        stderr: "inherit",
+    });
 
-function main() {
+const decodeReport = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+const formatProof = (proof: unknown) => JSON.stringify(proof, null, 2) + "\n";
+
+const main = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { join, relative, resolve } = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const { values, positionals } = parseArgs({
         allowPositionals: true,
         options: {
@@ -58,70 +66,71 @@ function main() {
     const [file] = positionals;
     const { base, head, output, setup, run } = values;
     if (!base || !run || !file || positionals.length !== 1)
-        throw new Error(
+        return yield* Effect.fail(
             "Use dsp-prove-scenario --base REF [--head REF] [--setup COMMAND] --run COMMAND [--output DIR] FILE",
         );
-    const root = git("rev-parse", "--show-toplevel");
+    const root = yield* git(["rev-parse", "--show-toplevel"]);
     const path = relative(root, resolve(file));
-    if (path.startsWith("../"))
-        throw new Error("Scenario must be inside the repository");
+    if (path === ".." || path.startsWith("../"))
+        return yield* Effect.fail("Scenario must be inside the repository");
 
-    using temp = mkdtempDisposableSync(join(tmpdir(), "dsp-scenario-"));
-    using before = checkout(join(temp.path, "base"), base);
-    using after = checkout(join(temp.path, "head"), head);
-    const scenario = realpathSync(join(after.dir, path));
+    const temp = yield* fs.makeTempDirectoryScoped({ prefix: "dsp-scenario-" });
+    const before = yield* checkout(join(temp, "base"), base);
+    const after = yield* checkout(join(temp, "head"), head);
+    const scenario = yield* fs.realPath(join(after.dir, path));
     if (
         relative(after.dir, scenario).startsWith("../") ||
-        !statSync(scenario).isFile()
+        (yield* fs.stat(scenario)).type !== "File"
     )
-        throw new Error("Scenario must be a file in the head checkout");
+        return yield* Effect.fail("Scenario must be a file in the head checkout");
     if (setup) {
         for (const { dir } of [before, after]) {
-            execFileSync("bash", ["-eo", "pipefail", "-c", setup], {
-                cwd: dir,
-                stdio: ["ignore", 2, 2],
-            });
+            const status = yield* spawner.exitCode(shell(dir, setup));
+            if (status !== 0) return yield* Effect.fail(`Setup exited ${status}`);
         }
     }
 
     // Reusing a report directory lets yesterday's pass survive today's startup crash.
-    mkdirSync(output, { recursive: true });
-    const dir = mkdtempSync(resolve(output, "proof-"));
-    const execute = (side: string, app: typeof before) => {
+    yield* fs.makeDirectory(output, { recursive: true });
+    const dir = yield* fs.makeTempDirectory({
+        directory: resolve(output),
+        prefix: "proof-",
+    });
+    const execute = Effect.fn("scenario.execute")(function* (
+        side: string,
+        app: typeof before,
+    ) {
         const out = join(dir, side);
-        mkdirSync(out);
-        const child = spawnSync("bash", ["-eo", "pipefail", "-c", run], {
-            cwd: after.dir,
-            stdio: ["ignore", 2, 2],
-            env: {
-                ...process.env,
+        yield* fs.makeDirectory(out);
+        const status = yield* spawner.exitCode(
+            shell(after.dir, run, {
                 DSP_SCENARIO_APP_DIR: app.dir,
                 DSP_SCENARIO_FILE: scenario,
                 DSP_SCENARIO_OUTPUT: out,
-            },
-        });
-        if (child.error) throw child.error;
-        return readSide(
-            app.sha,
-            join(out, "results"),
-            report(join(out, "report.json")),
-            child.status,
+            }),
         );
-    };
+        const report = yield* fs.readFileString(join(out, "report.json")).pipe(
+            Effect.flatMap(decodeReport),
+            Effect.orElseSucceed(() => undefined),
+        );
+        return readSide(app.sha, join(out, "results"), report, status);
+    });
     const proof = buildProof(
-        execute("base", before),
-        execute("head", after),
+        yield* execute("base", before),
+        yield* execute("head", after),
         (capture) => relative(dir, capture),
     );
-    const json = JSON.stringify({ dir, ...proof }, null, 2) + "\n";
-    writeFileSync(join(dir, "proof.json"), json);
-    writeFileSync(join(dir, "proof.md"), proof.markdown);
+    const json = formatProof({ dir, ...proof });
+    yield* fs.writeFileString(join(dir, "proof.json"), json);
+    yield* fs.writeFileString(join(dir, "proof.md"), proof.markdown);
     process.stdout.write(json);
     return proof.exitCode;
-}
+});
 
 try {
-    process.exitCode = main();
+    process.exitCode = await Effect.runPromise(
+        main.pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
 } catch (error) {
     process.stderr.write(`${String(error)}\n`);
     process.exitCode = 2;

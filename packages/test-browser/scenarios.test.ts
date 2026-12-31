@@ -1,15 +1,8 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import {
-    mkdtempDisposableSync,
-    readFileSync,
-    readdirSync,
-    symlinkSync,
-    writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import { buildProof, readSide } from "@dusk/test-browser/scenarios";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it as effectIt } from "@effect/vitest";
+import { Config, Effect, FileSystem, Path, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { describe, expect, it } from "vitest";
 
 const pass = { status: "passed", steps: [] };
@@ -124,6 +117,31 @@ describe("scenario verdicts", () => {
         expect(proof.exitCode).toBe(code);
     });
 
+    it.each([
+        {
+            base: ["Cart", "Checkout > Guest"],
+            head: ["Cart", "Checkout", "Guest"],
+        },
+        { base: ["Cart", "token=secret-a"], head: ["Cart", "token=secret-b"] },
+    ])("rejects distinct paths with the same display title", ({ base, head }) => {
+        const proof = buildProof(
+            readSide(
+                "a",
+                "base",
+                report({ titlePath: base, attempts: [failure] }),
+                1,
+            ),
+            readSide(
+                "b",
+                "head",
+                report({ titlePath: head, attempts: [pass] }),
+                0,
+            ),
+        );
+        expect(proof.exitCode).toBe(3);
+        expect(JSON.stringify(proof)).not.toContain("secret");
+    });
+
     it("pairs captures by name and keeps tokens out of the proof", () => {
         const screenshot = (path: string) => ({ kind: "screenshot", path });
         const video = { kind: "video", path: "video.webm" };
@@ -183,33 +201,74 @@ describe("scenario verdicts", () => {
     });
 });
 
-it("runs the committed head scenario in detached checkouts and leaves local edits alone", () => {
-    using repo = mkdtempDisposableSync(join(tmpdir(), "dsp-proof-"));
-    const cwd = repo.path;
-    const bun = execFileSync("bun", ["-p", "process.execPath"], {
-        encoding: "utf8",
-    }).trim();
-    symlinkSync(bun, join(cwd, "bun"));
-    const env = { PATH: `${cwd}:${process.env.PATH}`, HOME: cwd };
-    const git = (...args: string[]) =>
-        execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-    git("init", "--quiet");
-    git("config", "user.name", "Test");
-    git("config", "user.email", "test@example.test");
-    const app = join(cwd, "app.mjs");
-    const scenario = "cart total.mjs";
-    writeFileSync(app, "export const total = prices => prices[0]");
-    git("add", "app.mjs");
-    git("commit", "-qm", "base");
-    const base = git("rev-parse", "HEAD");
+effectIt.live(
+    "runs the committed head scenario in detached checkouts and leaves local edits alone",
+    () =>
+        Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const { join } = yield* Path.Path;
+            const cwd = yield* fs.makeTempDirectoryScoped({
+                prefix: "dsp-proof-",
+            });
+            // A version manager in PATH can try to install Bun again after HOME changes.
+            const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+            const bun = yield* spawner.string(
+                ChildProcess.make("bun", ["-p", "process.execPath"]),
+            );
+            yield* fs.symlink(bun.trim(), join(cwd, "bun"));
+            const env = {
+                PATH: `${cwd}:${yield* Config.String("PATH")}`,
+                HOME: cwd,
+            };
+            const command = Effect.fn("fixture.command")(function* (
+                file: string,
+                args: string[],
+            ) {
+                const child = yield* ChildProcess.make(file, args, {
+                    cwd,
+                    env,
+                    stdin: "ignore",
+                });
+                return yield* Effect.all(
+                    {
+                        status: child.exitCode,
+                        stdout: child.stdout.pipe(
+                            Stream.decodeText(),
+                            Stream.mkString,
+                        ),
+                        stderr: child.stderr.pipe(
+                            Stream.decodeText(),
+                            Stream.mkString,
+                        ),
+                    },
+                    { concurrency: "unbounded" },
+                );
+            });
+            const git = Effect.fn("fixture.git")(function* (...args: string[]) {
+                const result = yield* command("git", args);
+                expect(result.status, result.stderr).toBe(0);
+                return result.stdout.trim();
+            });
+            yield* git("init", "--quiet");
+            yield* git("config", "user.name", "Test");
+            yield* git("config", "user.email", "test@example.test");
+            const app = join(cwd, "app.mjs");
+            const scenario = "cart total.mjs";
+            yield* fs.writeFileString(
+                app,
+                "export const total = prices => prices[0]",
+            );
+            yield* git("add", "app.mjs");
+            yield* git("commit", "-qm", "base");
+            const base = yield* git("rev-parse", "HEAD");
 
-    writeFileSync(
-        app,
-        "export const total = prices => prices.reduce((a, b) => a + b, 0)",
-    );
-    writeFileSync(
-        join(cwd, scenario),
-        `
+            yield* fs.writeFileString(
+                app,
+                "export const total = prices => prices.reduce((a, b) => a + b, 0)",
+            );
+            yield* fs.writeFileString(
+                join(cwd, scenario),
+                `
 import assert, { AssertionError } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
@@ -232,51 +291,53 @@ try {
 const results = [{ titlePath: ["Cart total"], attempts: [attempt] }];
 writeFileSync(join(process.env.DSP_SCENARIO_OUTPUT, "report.json"), JSON.stringify({ run: { results } }));
 `,
-    );
-    git("add", "app.mjs", scenario);
-    git("commit", "-qm", "head");
-    const head = git("rev-parse", "HEAD");
-    writeFileSync(join(cwd, scenario), "throw new Error('Uncommitted scenario')");
-    writeFileSync(app, "local edit");
+            );
+            yield* git("add", "app.mjs", scenario);
+            yield* git("commit", "-qm", "head");
+            const head = yield* git("rev-parse", "HEAD");
+            yield* fs.writeFileString(
+                join(cwd, scenario),
+                "throw new Error('Uncommitted scenario')",
+            );
+            yield* fs.writeFileString(app, "local edit");
 
-    const invoke = (run: string, revision = "HEAD", prior = base) =>
-        spawnSync(
-            join(import.meta.dirname, "prove-scenario.ts"),
-            [
-                "--base",
-                prior,
-                "--head",
-                revision,
-                "--setup",
-                "touch prepared",
-                "--run",
-                run,
-                scenario,
-            ],
-            { cwd, env, encoding: "utf8" },
-        );
-    const runner = 'bun "$DSP_SCENARIO_FILE"';
-    const proven = invoke(runner);
-    expect(proven.status, proven.stderr).toBe(0);
-    expect(JSON.parse(proven.stdout)).toMatchObject({
-        exitCode: 0,
-        base: { sha: base, status: "failed" },
-        head: { sha: head, status: "passed" },
-    });
-    const output = join(cwd, ".artifacts/scenarios");
-    const [proofDir = ""] = readdirSync(output);
-    expect(readFileSync(join(output, proofDir, "proof.json"), "utf8")).toBe(
-        proven.stdout,
-    );
-    expect(readFileSync(join(output, proofDir, "proof.md"), "utf8")).toContain(
-        "Proven.",
-    );
-    expect(invoke("exit 0").status).toBe(2);
-    expect(invoke(runner, head, head).status).toBe(1);
-    expect(invoke(`${runner}; exit 2`).status).toBe(3);
-    expect(invoke(runner, "missing-revision").status).toBe(2);
-    expect(
-        git("worktree", "list", "--porcelain").match(/^worktree /gm),
-    ).toHaveLength(1);
-    expect(readFileSync(app, "utf8")).toBe("local edit");
-});
+            const invoke = (run: string, revision = "HEAD", prior = base) =>
+                command(join(import.meta.dirname, "prove-scenario.ts"), [
+                    "--base",
+                    prior,
+                    "--head",
+                    revision,
+                    "--setup",
+                    "touch prepared",
+                    "--run",
+                    run,
+                    scenario,
+                ]);
+            const runner = 'bun "$DSP_SCENARIO_FILE"';
+            const proven = yield* invoke(runner);
+            expect(proven.status, proven.stderr).toBe(0);
+            expect(JSON.parse(proven.stdout)).toMatchObject({
+                exitCode: 0,
+                base: { sha: base, status: "failed" },
+                head: { sha: head, status: "passed" },
+            });
+            const output = join(cwd, ".artifacts/scenarios");
+            const [proofDir = ""] = yield* fs.readDirectory(output);
+            expect(
+                yield* fs.readFileString(join(output, proofDir, "proof.json")),
+            ).toBe(proven.stdout);
+            expect(
+                yield* fs.readFileString(join(output, proofDir, "proof.md")),
+            ).toContain("Proven.");
+            expect((yield* invoke("exit 0")).status).toBe(2);
+            expect((yield* invoke(runner, head, head)).status).toBe(1);
+            expect((yield* invoke(`${runner}; exit 2`)).status).toBe(3);
+            expect((yield* invoke(runner, "missing-revision")).status).toBe(2);
+            expect(
+                (yield* git("worktree", "list", "--porcelain")).match(
+                    /^worktree /gm,
+                ),
+            ).toHaveLength(1);
+            expect(yield* fs.readFileString(app)).toBe("local edit");
+        }).pipe(Effect.provide(NodeServices.layer)),
+);

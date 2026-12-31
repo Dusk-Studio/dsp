@@ -32,6 +32,8 @@
         "picomatch": "catalog:"
     },
     "devDependencies": {
+        "@effect/platform-node": "catalog:",
+        "@effect/vitest": "catalog:",
         "@types/bun": "catalog:",
         "@types/picomatch": "catalog:",
         "svelte": "catalog:",

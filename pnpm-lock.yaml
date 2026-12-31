@@ -409,6 +409,12 @@ importers:
         specifier: 'catalog:'
         version: 4.0.7
     devDependencies:
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(redis@5.12.1)
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1)
       '@types/bun':
         specifier: 'catalog:'
         version: 1.3.14
@@ -465,6 +471,9 @@ importers:
       '@aws-sdk/client-s3':
         specifier: 'catalog:'
         version: 3.1149.0
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.1.5(effect@4.1.5)(vitest@5.1.1)
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.64.0

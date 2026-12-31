@@ -34,7 +34,11 @@ const isReport = Schema.is(
     }),
 );
 
+// Joining or redacting path segments is lossy. Keep identity out of JSON.
+const titlePath = Symbol("titlePath");
+
 export interface SideResult {
+    readonly [titlePath]: readonly string[];
     readonly sha: string;
     readonly title: string;
     readonly status: "passed" | "failed" | "app" | "scenario";
@@ -55,6 +59,7 @@ export function readSide(
 ): SideResult {
     const unavailable = (message: string): SideResult => ({
         sha,
+        [titlePath]: [],
         title: "",
         status: "app",
         message,
@@ -72,7 +77,8 @@ export function readSide(
     if (result.attempts.length !== 1)
         return unavailable("A proof requires a single attempt. Disable retries.");
     const title = redact(result.titlePath.join(" > "));
-    if (!title.trim()) return unavailable("Missing scenario title");
+    if (!result.titlePath.some((segment) => segment.trim()))
+        return unavailable("Missing scenario title");
 
     const files = (kind: string) =>
         (attempt.artifacts ?? []).flatMap((artifact) => {
@@ -91,6 +97,7 @@ export function readSide(
         });
     const details = {
         sha,
+        [titlePath]: [...result.titlePath],
         title,
         steps: attempt.steps.map(({ api, label, status }) => ({
             step: redact(label ? `${api} ${label}` : api),
@@ -137,7 +144,10 @@ function verdict(base: SideResult, head: SideResult): [0 | 1 | 2 | 3, string] {
         if (side.status === "scenario")
             return [3, `Check the scenario harness on ${name}.`];
     }
-    if (base.title !== head.title)
+    if (
+        base[titlePath].length !== head[titlePath].length ||
+        base[titlePath].some((segment, i) => segment !== head[titlePath][i])
+    )
         return [3, "The two runs selected different tests."];
     if (base.status === "passed")
         return [

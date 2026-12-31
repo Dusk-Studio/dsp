@@ -25,6 +25,7 @@
     },
     "devDependencies": {
         "@aws-sdk/client-s3": "catalog:",
+        "@effect/vitest": "catalog:",
         "@playwright/test": "catalog:",
         "@sveltejs/kit": "catalog:",
         "@sveltejs/vite-plugin-svelte": "catalog:",
