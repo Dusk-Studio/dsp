@@ -23,6 +23,10 @@ on:
             browser-runner:
                 description: Optional Blacksmith runner label override for browser plan, build and shard jobs
                 type: string
+            separate-pr-metadata:
+                description: The caller runs pr-metadata.yml in a separate pull_request workflow
+                type: boolean
+                default: false
             skip-docs-only:
                 description: Skip test and Mimir jobs when all changed files are Markdown (.md)
                 type: boolean
@@ -122,6 +126,10 @@ permissions:
     contents: read
 
 jobs:
+    pr-metadata:
+        if: ${{ github.event_name == 'pull_request' && !inputs.separate-pr-metadata }}
+        uses: ./.github/workflows/pr-metadata.yml
+
     tree-proof:
         name: ${{ !inputs.tool-mode && inputs.main-tree-skip && github.event_name == 'push' && 'reuse PR CI results' || 'prepare' }}
         permissions:
@@ -206,40 +214,6 @@ jobs:
                   unit=$(plan "$UNIT_SHARDS")
                   db=$(plan "$DB_SHARDS")
                   printf 'browser=%s\nunit=%s\ndb=%s\n' "$browser" "$unit" "$db" >> "$GITHUB_OUTPUT"
-            - name: Check out the Sindri path rule
-              if: ${{ github.event_name == 'pull_request' }}
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-              with:
-                  repository: ${{ job.workflow_repository }}
-                  ref: ${{ job.workflow_sha }}
-                  path: dsp
-                  sparse-checkout: packages/sindri/local-path.ts
-                  sparse-checkout-cone-mode: false
-                  persist-credentials: false
-            - name: Check PR and commit text for local paths
-              if: ${{ github.event_name == 'pull_request' }}
-              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
-              with:
-                  script: |
-                      const { hasLocalPath, localPathMessage } = require('./dsp/packages/sindri/local-path.ts');
-                      const pr = context.payload.pull_request;
-                      if (hasLocalPath(pr.title) || hasLocalPath(pr.body ?? '')) {
-                          core.setFailed('PR title or body: ' + localPathMessage);
-                      }
-                      // pulls.listCommits stops at 250 even with pagination.
-                      const basehead = `${pr.base.sha}...${pr.head.sha}`;
-                      let checked = 0;
-                      for (let page = 1; ; page++) {
-                          const { data } = await github.rest.repos.compareCommitsWithBasehead({
-                              ...context.repo, basehead, page, per_page: 100,
-                          });
-                          for (const { sha, commit } of data.commits) {
-                              if (hasLocalPath(commit.message)) core.setFailed('Commit ' + sha + ': ' + localPathMessage);
-                          }
-                          checked += data.commits.length;
-                          if (checked >= data.total_commits) break;
-                          if (!data.commits.length) throw new Error('Incomplete PR commit comparison');
-                      }
             - name: Check docs-only diff and PR proof eligibility
               id: preflight
               if: ${{ !inputs.mimir-run-id && ((inputs.skip-docs-only && (github.event_name == 'push' || github.event_name == 'pull_request')) || (!inputs.tool-mode && inputs.main-tree-skip && github.event_name == 'push')) }}
@@ -363,6 +337,7 @@ jobs:
             - name: Write the proof report
               if: ${{ steps.lookup.outputs.report != '' }}
               id: write-proof
+              continue-on-error: true
               shell: bash
               env:
                   REPORT: ${{ steps.lookup.outputs.report }}
@@ -376,10 +351,12 @@ jobs:
                   printf 'Tree `%s` passed in [PR CI](%s).\n' "$TREE" "$PROVING_RUN_URL" >> "$GITHUB_STEP_SUMMARY"
             - name: Prepare temporary voyager0 handoff credential files
               if: ${{ steps.write-proof.outcome == 'success' }}
+              continue-on-error: true
               shell: bash
               run: mkdir -p -m 700 .git/dsp-handoff-env
             - name: Fetch voyager0 handoff credentials
-              if: ${{ steps.write-proof.outcome == 'success' }}
+              if: ${{ steps.write-proof.outcome == 'success' && !contains(steps.*.outcome, 'failure') }}
+              continue-on-error: true
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
               with:
@@ -394,7 +371,9 @@ jobs:
                   include-imports: "false"
             - name: Cache Mimir results
               id: upload-proof
-              if: ${{ steps.write-proof.outcome == 'success' }}
+              if: ${{ steps.write-proof.outcome == 'success' && !contains(steps.*.outcome, 'failure') }}
+              continue-on-error: true
+              timeout-minutes: 1
               shell: bash
               env:
                   DSP_HANDOFF_KEY: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
@@ -763,6 +742,7 @@ jobs:
               name: Select Mimir handoff files
               id: mimir-handoff
               if: ${{ always() && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              continue-on-error: true
               shell: bash
               run: |
                   if [[ -f mimir.json || -f ci-reports/sindri.json ]] || [[ -d .reports && -n "$(find .reports -type f -print -quit)" ]]; then
@@ -771,11 +751,13 @@ jobs:
             - &prepare-handoff-env
               name: Prepare temporary voyager0 handoff credential files
               if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              continue-on-error: &mimir-only ${{ github.job == 'gate-cache' || github.job == 'db-cache' }}
               shell: bash
               run: mkdir -p -m 700 .git/dsp-handoff-env
             - &fetch-handoff-credentials
               name: Fetch voyager0 handoff credentials
               if: ${{ always() && endsWith(github.job, '-cache') && env.DSP_CI_AGGREGATE_ONLY != 'true' }}
+              continue-on-error: *mimir-only
               uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
               timeout-minutes: 1
               with:
@@ -793,6 +775,7 @@ jobs:
               id: upload-mimir
               if: ${{ always() && endsWith(github.job, '-cache') && steps.mimir-handoff.outputs.expected == 'true' }}
               continue-on-error: true
+              timeout-minutes: 2
               shell: bash
               env:
                   DSP_HANDOFF_KEY: dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}
@@ -806,8 +789,13 @@ jobs:
             - &expect-mimir-results
               name: Expect Mimir results cache
               if: ${{ always() && endsWith(github.job, '-cache') && steps.mimir-handoff.outputs.expected == 'true' }}
+              continue-on-error: true
               shell: bash
-              run: echo "Expected cache dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}"
+              run: |
+                  if [[ "${{ steps.upload-mimir.outcome }}" != success ]]; then
+                      echo "::warning::Mimir upload failed. Test results still count."
+                  fi
+                  echo "Expected cache dsp-handoff-${{ github.run_id }}-${{ github.run_attempt }}-mimir-${{ job.check_run_id }}"
             - &check-pnpm-store
               if: ${{ env.DSP_CI_AGGREGATE_ONLY != 'true' && inputs.package-manager == 'pnpm' }}
               name: Check whether the caller populated the pnpm store
@@ -1742,6 +1730,82 @@ jobs:
             - *expect-mimir-results
             - *check-pnpm-store
             - *cleanup-handoff-env
+
+    check:
+        name: Check
+        if: ${{ always() && !inputs.mimir-run-id }}
+        needs:
+            [
+                tree-proof,
+                pr-metadata,
+                gate,
+                gate-cache,
+                plan,
+                plan-cache,
+                browser-shard,
+                browser-shard-cache,
+                browser,
+                unit-shard,
+                unit-shard-cache,
+                unit,
+                db-shard,
+                db-shard-cache,
+                db-cache,
+                db,
+            ]
+        runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+        timeout-minutes: 5
+        permissions: {}
+        steps:
+            - name: Require every selected job to pass
+              if: ${{ always() }}
+              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+              env:
+                  RESULTS: ${{ toJSON(needs) }}
+                  SETTINGS: ${{ toJSON(inputs) }}
+              with:
+                  script: |
+                      const jobs = JSON.parse(process.env.RESULTS);
+                      const inputs = JSON.parse(process.env.SETTINGS);
+                      const prepare = jobs['tree-proof'].outputs;
+                      const push = context.eventName === 'push';
+                      const pr = context.eventName === 'pull_request' && context.payload.pull_request;
+                      const cached = push || pr?.head?.repo?.full_name === process.env.GITHUB_REPOSITORY;
+                      const route = job => cached ? job + '-cache' : job;
+                      const required = new Set(['tree-proof']);
+                      if (prepare['runners-valid'] !== 'true') core.setFailed('Runner validation is missing.');
+                      if (pr && !inputs['separate-pr-metadata']) required.add('pr-metadata');
+
+                      const docs = inputs['skip-docs-only'] && prepare['docs-only'] === 'true';
+                      const proof = push && inputs['main-tree-skip'] && !inputs['tool-mode'] && prepare.reused === 'true';
+                      if (!docs && !proof) {
+                          required.add(route('gate'));
+                          if (!inputs['tool-mode']) {
+                              required.add('unit').add(route('unit-shard')).add('db');
+                              if ((push && inputs['main-tree-skip']) || inputs['db-selection'] !== 'empty') {
+                                  if (inputs['db-shards'] > 1) required.add(route('db-shard'));
+                                  else if (cached) required.add('db-cache');
+                              }
+                              if (!pr?.draft) {
+                                  required.add('browser');
+                                  if (inputs['browser-selection'] !== 'empty') {
+                                      required.add(route('browser-shard'));
+                                      const build = inputs['browser-build-command'];
+                                      if (build || inputs['browser-plan-command']) {
+                                          required.add(build && inputs['turbo-remote-cache'] ? route('plan') : 'plan');
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                      for (const name of new Set([...Object.keys(jobs), ...required])) {
+                          const result = jobs[name]?.result;
+                          if (result === 'success' || (result === 'skipped' && !required.has(name))) continue;
+                          core.setFailed(name + ' ended with ' + (result || 'no result') + '.');
+                      }
+            - name: Reject a cancelled run
+              if: ${{ cancelled() }}
+              run: exit 1
 
     mark-tree:
         name: mark passed PR tree

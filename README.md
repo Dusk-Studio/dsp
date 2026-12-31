@@ -2,17 +2,17 @@
 
 Shared database, quality and test packages for Dusk's products. Packages ship TypeScript source through workspace resolution.
 
-| Package                                                     | Use it for                                                                                                                     |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| [`@dusk/dev-stack`](packages/dev-stack/README.md)           | Isolated local worktree processes, ports, seeded database clones and generated sign-in state                                   |
-| [`@dusk/drizzle-effect`](packages/drizzle-effect/README.md) | Drizzle and raw SQL on the same Effect PostgreSQL transaction                                                                  |
-| [`@dusk/sindri`](packages/sindri/README.md)                 | `sindri quality`: the product's own oxfmt, oxlint and Knip, import-graph checks and product commands                           |
-| [`@dusk/test-artifacts`](packages/test-artifacts/README.md) | The `mimir.json` schema and the `.reports/` folder contract                                                                    |
-| [`@dusk/test-reporters`](packages/test-reporters/README.md) | Vitest and Playwright reporters, and journeys with actors and steps                                                            |
-| [`@dusk/test-db`](packages/test-db/README.md)               | Worker copies, scenario templates, Redis claims, resets, Vitest presets                                                        |
-| [`@dusk/test-effect`](packages/test-effect/README.md)       | A deterministic clock and id layer                                                                                             |
-| [`@dusk/test-property`](packages/test-property/README.md)   | Property checks with replay commands, and boundary probes                                                                      |
-| [`@dusk/test-browser`](packages/test-browser/README.md)     | Fresh requests, cookie and TOTP helpers, local S3 and HTTP fakes, SvelteKit test-route guards and remote-function interception |
+| Package                                                     | Use it for                                                                                                   |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| [`@dusk/dev-stack`](packages/dev-stack/README.md)           | Isolated local worktree processes, ports, seeded database clones and generated sign-in state                 |
+| [`@dusk/drizzle-effect`](packages/drizzle-effect/README.md) | Drizzle and raw SQL on the same Effect PostgreSQL transaction                                                |
+| [`@dusk/sindri`](packages/sindri/README.md)                 | `sindri quality`: the product's own oxfmt, oxlint and Knip, import-graph checks and product commands         |
+| [`@dusk/test-artifacts`](packages/test-artifacts/README.md) | The `mimir.json` schema and the `.reports/` folder contract                                                  |
+| [`@dusk/test-reporters`](packages/test-reporters/README.md) | Vitest and Playwright reporters, and journeys with actors and steps                                          |
+| [`@dusk/test-db`](packages/test-db/README.md)               | Worker copies, scenario templates, Redis claims, resets, Vitest presets                                      |
+| [`@dusk/test-effect`](packages/test-effect/README.md)       | Deterministic time and IDs, leaf replay, gates and span assertions                                           |
+| [`@dusk/test-property`](packages/test-property/README.md)   | Property checks with replay commands, and boundary probes                                                    |
+| [`@dusk/test-browser`](packages/test-browser/README.md)     | Real-app scenario proofs, request and session helpers, local S3 and HTTP fakes, SvelteKit guards and remotes |
 
 Products own their Playwright config, browser setup, lint rules, Knip config and TypeScript config. These packages supply the gate that runs them and the primitives a test composes.
 
@@ -74,6 +74,12 @@ In `bun` mode, `reusable-ci.yml` skips `setup-pnpm`, `setup-node` (unless `node-
 
 Shared changes land here first. Products then bump their submodule pin and update to the new API in the same change.
 
+## Adopt the quality and scenario tooling
+
+1. Follow [Sindri’s Effect setup](packages/sindri/README.md#effect-diagnostics) for the shared compiler, editor, Oxlint and Knip settings. Pinning DSP alone leaves product lint and compiler choices in place.
+2. Keep the [Vitest defaults](packages/test-db/README.md#vitest-wiring) when merging configs. Use [leaf replay](packages/test-effect/README.md#replay-an-external-service) for external I/O and [scenario proofs](packages/test-browser/README.md#prove-a-scenario) to reproduce an app regression against two commits.
+3. Follow the [CI adoption steps](AGENTS.md#ci-checks) to move PR text and Mimir delivery to separate workflows and require the aggregate code check.
+
 ## Commands
 
 Run these from this repository's root:
@@ -81,7 +87,7 @@ Run these from this repository's root:
 | Command                                          | What it does                               |
 | ------------------------------------------------ | ------------------------------------------ |
 | `pnpm install`                                   | Install the workspace                      |
-| `pnpm check`                                     | Typecheck every package                    |
+| `pnpm check`                                     | Typecheck all packages with Effect tsrs    |
 | `pnpm fmt` / `pnpm fmt:check`                    | Format, or check formatting                |
 | `pnpm quality`                                   | Run `sindri quality` on this repository    |
 | `heim env run dusk-shared/dev -- pnpm test:unit` | Unit self-tests                            |
