@@ -20,15 +20,33 @@ const gitPaths = Effect.fnUntraced(function* (
     return result.stdout.split("\0").filter(Boolean);
 });
 
-export const workingFiles = Effect.fnUntraced(function* (root: string) {
+export const workingFiles = Effect.fnUntraced(function* (
+    root: string,
+    paths: readonly string[] = [],
+) {
     const fs = yield* FileSystem.FileSystem;
     const excluded = picomatch(["**/node_modules/**", "**/.codex/**"], {
         dot: true,
     });
     const [tracked, untracked] = yield* Effect.all(
         [
-            gitPaths(root, ["ls-files", "-z", "--cached"]),
-            gitPaths(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
+            gitPaths(root, [
+                "--literal-pathspecs",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--",
+                ...paths,
+            ]),
+            gitPaths(root, [
+                "--literal-pathspecs",
+                "ls-files",
+                "-z",
+                "--others",
+                "--exclude-standard",
+                "--",
+                ...paths,
+            ]),
         ],
         { concurrency: 2 },
     );

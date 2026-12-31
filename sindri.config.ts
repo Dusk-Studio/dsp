@@ -4,6 +4,7 @@ export default defineSindriConfig({
     project: { name: "dusk-shared-packages" },
     source: { roots: ["packages"] },
     quality: {
+        oxlint: { reportUnusedDisableDirectives: "error" },
         exceptions: [
             {
                 rule: "oxlint/dusk/no-manual-effect-runtime-in-tests",

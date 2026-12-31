@@ -77,7 +77,11 @@ function fixture(format = false, rootConsumer = false) {
             packageManager: "pnpm@12.4.2",
             scripts: {
                 quality: "echo quality",
-                lint: "echo lint",
+                lint: "exit 1",
+                "lint:changed":
+                    'bun "' +
+                    fileURLToPath(new URL("../cli.ts", import.meta.url)) +
+                    '" lint',
                 "test:unit":
                     'node "' + vitest + '" run --globals --reporter=verbose',
             },
@@ -115,6 +119,19 @@ function fixture(format = false, rootConsumer = false) {
     );
     git("init", "-q");
     if (format) {
+        write(".oxlintrc.json", '{"rules":{"eslint/no-debugger":"error"}}');
+        write(
+            "sindri.config.ts",
+            `export default {
+            project: {name: "fixture"},
+            quality: {exceptions: [{
+                rule: "oxlint/eslint/no-debugger",
+                reason: "Existing breakpoints",
+                files: {"apps/web/legacy.ts": 1, "apps/other/other.test.ts": 1},
+            }]},
+        };`,
+        );
+        write("apps/web/legacy.ts", "debugger;");
         execFileSync("oxfmt", ["apps", "packages"], { cwd, env });
         // A nested pnpm invocation may generate a lockfile. Only explicit
         // lockfile tests should treat it as an input to the next invocation.
@@ -161,6 +178,7 @@ test("Vitest follows imports across workspaces and widens only affected packages
     write("packages/lib/value.ts", "export const value = 1;\n");
     const scoped = run();
     expect(scoped.status, scoped.output).toBe(0);
+    expect(scoped.output).toContain("Ran: oxlint");
     expect(scoped.output).toContain("reads value");
     expect(scoped.output).not.toContain("unrelated failure");
     write("packages/lib/test/support.ts", "export {};\n");
@@ -308,10 +326,21 @@ test.each([
     expect(plan()).toEqual({ full: true });
 });
 
-test("Turbo sends Vitest the base in each affected workspace", () => {
-    const { write, run } = fixture(true);
+test("Turbo sends Vitest the PR base and honors counted lint in affected workspaces", () => {
+    const { write, run, base, cwd } = fixture(true);
     write("packages/lib/value.ts", "export const value = 1;\n");
-    const result = run({}, "--turbo");
+    write(
+        ".git/event.json",
+        JSON.stringify({ pull_request: { base: { sha: base } } }),
+    );
+    const result = run(
+        {
+            GITHUB_EVENT_NAME: "pull_request",
+            GITHUB_EVENT_PATH: join(cwd, ".git/event.json"),
+        },
+        "--turbo",
+    );
+    expect(result.output).toContain("Ran: oxlint");
     expect(result.status, result.output).toBe(0);
     expect(result.output).toContain("reads value");
     expect(result.output).not.toContain("unrelated failure");

@@ -361,6 +361,31 @@ function git(root: string, args: string[]) {
     expect(result.status, result.stderr).toBe(0);
 }
 
+test.each(["-h", "--help"])(
+    "lint queues when %s is a literal path and prints help when it is a flag",
+    async (flag) => {
+        const root = cache();
+        git(root, ["init", "--quiet"]);
+        writeFileSync(
+            join(root, "sindri.config.ts"),
+            'export default { project: { name: "fixture" } };',
+        );
+        mkdirSync(join(root, "packages"));
+        writeFileSync(join(root, "packages/example.ts"), "export {};");
+        const env = { DSP_HEAVY_SLOTS: "1", DSP_HEAVY_REPO_SLOTS: "1" };
+        const held = holder(root, "lint-holder", env);
+        await expect.poll(held.stdout).toMatch(/\d+/);
+        const help = run(root, ["lint", flag], env, sindri);
+        expect((await closed(help.child)).code).toBe(0);
+        expect(help.stdout()).toContain("Usage: sindri");
+        const lint = run(root, ["lint", "--", "packages", flag], env, sindri);
+        await waiting(lint, "repo cap");
+        held.child.stdin.end();
+        expect((await closed(lint.child)).code, lint.stderr()).toBe(0);
+        expect(lint.stdout()).toContain("Ran: oxlint");
+    },
+);
+
 test.each([true, false])(
     "the default repo cap leaves a global slot for another repo (git=%s)",
     async (inGit) => {

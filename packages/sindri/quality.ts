@@ -61,7 +61,12 @@ export const runQuality = Effect.fnUntraced(function* (
         >;
     }[] = [
         { name: "oxfmt", task: formatFiles(root, working.files) },
-        { name: "oxlint", task: lintFiles(root, working.files) },
+        {
+            name: "oxlint",
+            task: lintFiles(root, working.files, config.quality.oxlint).pipe(
+                Effect.map(({ diagnostics }) => diagnostics),
+            ),
+        },
         { name: "knip", task: deadCode(root) },
         {
             name: "sindri",
@@ -206,5 +211,62 @@ export const runQuality = Effect.fnUntraced(function* (
         exceptionCount: exceptions.length,
         checks: settled.map(({ checkRun }) => checkRun.name),
         checkRuns,
+    };
+});
+
+export const runLint = Effect.fnUntraced(function* (
+    { root, config: { quality } }: SindriContext,
+    paths: string[],
+) {
+    const working = yield* workingFiles(root, paths);
+    const { checkRun, result } = yield* timeCheck(
+        { name: "oxlint", checkKey: "builtin:oxlint" },
+        lintFiles(root, working.files, quality.oxlint, true),
+    );
+    const report = {
+        checks: [checkRun.name],
+        checkRuns: [checkRun],
+        commandViolations: [],
+    };
+    if (result._tag === "Failure")
+        return {
+            ...report,
+            diagnostics: [],
+            toolFailures: [
+                {
+                    checkKey: checkRun.checkKey,
+                    tool: checkRun.name,
+                    message: result.failure.message,
+                },
+            ],
+            exceptionCount: 0,
+        };
+
+    const { diagnostics, analyzed } = result.success;
+    const startedAt = yield* utcNow;
+    const exceptions = (quality.exceptions ?? []).filter(
+        ({ rule, files }) =>
+            rule.startsWith("oxlint/") &&
+            Object.keys(files).some((file) => analyzed.has(file)),
+    );
+    const findings = applyExceptions(
+        diagnostics
+            .sort(locationOrder)
+            .map((item) => ({ ...item, checkKey: checkRun.checkKey })),
+        exceptions,
+        (_, file) => analyzed.has(file),
+        sindriCheck.checkKey,
+    );
+    if (exceptions.length)
+        report.checkRuns.push({
+            ...sindriCheck,
+            startedAt,
+            finishedAt: yield* utcNow,
+        });
+    return {
+        ...report,
+        diagnostics: findings.sort(locationOrder),
+        toolFailures: [],
+        exceptionCount: exceptions.length,
     };
 });
