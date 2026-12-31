@@ -6,7 +6,7 @@ import { assertTestMode, deterministicIds, setInstant } from "./index.ts";
 class Ids extends Context.Service<
     Ids,
     { readonly newId: Effect.Effect<string> }
->()("test-effect/test/Ids") {}
+>()("@dusk/test-effect/determinism.test/Ids") {}
 
 layer(
     deterministicIds({ idTag: Ids, ids: ["first", "second"], prefix: "extra" }),

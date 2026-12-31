@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Data, Effect, Exit, Fiber, Ref } from "effect";
+import { Effect, Exit, Fiber, Ref, Schema } from "effect";
 import { TestClock } from "effect/testing";
 
 import {
@@ -13,36 +13,36 @@ import {
     type Fault,
 } from "./index.ts";
 
-class Unavailable extends Data.TaggedError("Unavailable")<{
-    readonly kind: string;
-}> {}
+class Unavailable extends Schema.TaggedError<
+    Unavailable,
+    { readonly brand: unique symbol }
+>()("Unavailable", {
+    kind: Schema.String,
+}) {}
 
 /** A tiny "external": each put appends to a store. */
-const program = (store: Ref.Ref<ReadonlyArray<string>>) =>
-    Effect.gen(function* () {
-        const faults = yield* Faults;
-        const put = (value: string) =>
-            faults.at("storage.put")(
-                Ref.update(store, (all) => [...all, value]),
-                (fault: Fault) => new Unavailable({ kind: fault.kind }),
-            );
-        yield* put("a");
-        yield* put("b");
-        yield* faults.at("email.send")(
-            Effect.void,
-            () => new Unavailable({ kind: "email" }),
+const program = Effect.fn("Storage.saveAndNotify")(function* (
+    store: Ref.Ref<ReadonlyArray<string>>,
+) {
+    const faults = yield* Faults;
+    const put = (value: string) =>
+        faults.at("storage.put")(
+            Ref.update(store, (all) => [...all, value]),
+            (fault: Fault) => new Unavailable({ kind: fault.kind }),
         );
-    });
+    yield* put("a");
+    yield* put("b");
+    yield* faults.at("email.send")(
+        Effect.void,
+        () => new Unavailable({ kind: "email" }),
+    );
+});
 
-const run = (layer: typeof recordFaults) =>
-    Effect.gen(function* () {
-        const store = yield* Ref.make<ReadonlyArray<string>>([]);
-        const exit = yield* program(store).pipe(
-            Effect.provide(layer),
-            Effect.exit,
-        );
-        return { exit, stored: yield* Ref.get(store) };
-    });
+const run = Effect.fn("Storage.run")(function* (layer: typeof recordFaults) {
+    const store = yield* Ref.make<ReadonlyArray<string>>([]);
+    const exit = yield* program(store).pipe(Effect.provide(layer), Effect.exit);
+    return { exit, stored: yield* Ref.get(store) };
+});
 
 describe("Faults", () => {
     it.effect("records points in call order and injects nothing", () =>

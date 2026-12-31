@@ -1,7 +1,12 @@
-import { type Context, Effect, Layer, Ref } from "effect";
+import { type Context, DateTime, Effect, Layer, Ref } from "effect";
 import { TestClock } from "effect/testing";
 
 export * from "./faults.ts";
+export * from "./replay.ts";
+export * from "./trace.ts";
+
+export const unexpected = (operation: string) => () =>
+    Effect.die(`Unexpected ${operation}`);
 
 /**
  * A product ID service that hands out `ids` in order, then `<prefix>-<n>`.
@@ -35,7 +40,7 @@ export function deterministicIds<I>(input: {
  * this moves them too; `TestClock.adjust` then advances time from there.
  */
 export const setInstant = (instant: Date | string): Effect.Effect<void> =>
-    TestClock.setTime(new Date(instant).getTime());
+    TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(instant)));
 
 export function assertTestMode(isTest: boolean): void {
     if (!isTest) throw new Error("Test helpers can only run when NODE_ENV=test");
