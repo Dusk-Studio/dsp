@@ -134,6 +134,8 @@ pnpm exec sindri lint packages/lib apps/web --json
 bun run lint:changed packages/lib apps/web
 ```
 
+Use `--` before paths that start with a dash. For example, `sindri lint -- packages -h` treats `-h` as a path and takes a heavy slot. `sindri lint -h` prints help without waiting for a slot.
+
 Give `sindri lint` one or more literal files or directories relative to the Git root. It checks tracked and non-ignored untracked source files under those paths, including unchanged files. Only Oxlint runs. Its counts apply per rule and file. New errors and stale counts fail the pass. Files outside the selection, deleted files and files Oxlint ignores cannot generate stale counts here. Keep the full quality gate to catch obsolete entries elsewhere. The same [output and exit codes](#output-and-exit-codes) apply. The command takes a heavy slot and reuses an inherited one.
 
 Both `sindri lint` and `sindri quality` discover the product's Oxlint config. Keep `options.typeAware: true` there and install `oxlint-tsgolint` at the product root for type-aware rules. If the existing script passes `--type-aware` instead, set `quality.oxlint.typeAware: true` in `sindri.config.ts` so both Sindri commands pass it. Keep any other script-specific checks in the product's workflow.

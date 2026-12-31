@@ -200,10 +200,13 @@ const main = Effect.fnUntraced(function* (args: string[]) {
     );
 });
 
+const args = process.argv.slice(2);
+const terminator = args.indexOf("--");
+const flags = terminator < 0 ? args : args.slice(0, terminator);
 if (
-    ["quality", "lint", "owner-cycles"].includes(process.argv[2] ?? "") &&
-    !process.argv.includes("--help") &&
-    !process.argv.includes("-h")
+    ["quality", "lint", "owner-cycles"].includes(args[0] ?? "") &&
+    !flags.includes("--help") &&
+    !flags.includes("-h")
 ) {
     try {
         enterHeavySlot([process.execPath, ...process.argv.slice(1)]);
@@ -213,18 +216,15 @@ if (
     }
 }
 
-BunRuntime.runMain(
-    main(process.argv.slice(2)).pipe(Effect.provide(BunServices.layer)),
-    {
-        disableErrorReporting: true,
-        teardown(exit, onExit) {
-            if (Exit.isSuccess(exit))
-                onExit(typeof exit.value === "number" ? exit.value : 2);
-            else if (Cause.hasInterruptsOnly(exit.cause)) onExit(130);
-            else {
-                console.error(Cause.pretty(exit.cause));
-                onExit(2);
-            }
-        },
+BunRuntime.runMain(main(args).pipe(Effect.provide(BunServices.layer)), {
+    disableErrorReporting: true,
+    teardown(exit, onExit) {
+        if (Exit.isSuccess(exit))
+            onExit(typeof exit.value === "number" ? exit.value : 2);
+        else if (Cause.hasInterruptsOnly(exit.cause)) onExit(130);
+        else {
+            console.error(Cause.pretty(exit.cause));
+            onExit(2);
+        }
     },
-);
+});
