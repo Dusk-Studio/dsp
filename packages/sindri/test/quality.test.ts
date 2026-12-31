@@ -66,6 +66,7 @@ function fixture(config: Record<string, unknown>, files: Record<string, string>)
     };
     return {
         git,
+        root,
         write,
         env,
         oxlintReport(output: string) {
@@ -103,7 +104,9 @@ if (process.argv[1]?.endsWith("/oxlint/bin/oxlint")) {
             const log = join(root, ".git", "quality.log");
             const fd = openSync(log, "w");
             const args =
-                flags[0] === "owner-cycles" || flags[0] === "commit-msg"
+                flags[0] === "lint" ||
+                flags[0] === "owner-cycles" ||
+                flags[0] === "commit-msg"
                     ? flags
                     : ["quality", ...flags];
             try {
@@ -995,3 +998,197 @@ test("commit-msg blocks local checkouts but allows portable examples", () => {
     const fixed = repo.run("commit-msg", message);
     expect(fixed.code, fixed.output).toBe(0);
 });
+
+function countedLintFixture() {
+    return fixture(
+        {
+            quality: {
+                commands: [
+                    {
+                        name: "never",
+                        command: ["sindri-test-unavailable-executable"],
+                    },
+                ],
+                exceptions: [
+                    {
+                        rule: "oxlint/eslint/no-debugger",
+                        reason: "Old breakpoints",
+                        files: {
+                            "packages/lib/legacy.ts": 1,
+                            "packages/lib/ignored.ts": 1,
+                            "packages/lib/removed.ts": 1,
+                            "packages/lib/notes.md": 1,
+                            "packages/lib-extra/clean.ts": 1,
+                        },
+                    },
+                    {
+                        rule: "knip/exports",
+                        reason: "Old export",
+                        files: { "packages/lib/legacy.ts": 1 },
+                    },
+                ],
+            },
+        },
+        {
+            ".oxlintrc.json": JSON.stringify({
+                ignorePatterns: ["packages/lib/ignored.ts"],
+                rules: { "eslint/no-debugger": "error" },
+            }),
+            "knip.json": "{",
+            "packages/lib/legacy.ts": "debugger;\n",
+            "packages/lib/ignored.ts": "export {};\n",
+            "packages/lib/notes.md": "Notes\n",
+            "packages/lib-extra/clean.ts": "export {};\n",
+            "packages/lib-extra/problem.ts": "debugger;\n",
+        },
+    );
+}
+
+test("counted lint checks only analyzed files and leaves the rest of quality asleep", () => {
+    const repo = countedLintFixture();
+    const pass = repo.run("lint", "packages/lib", "--json");
+    expect(pass.code, pass.output).toBe(0);
+    expect(JSON.parse(pass.output)).toMatchObject({
+        checks: ["oxlint"],
+        diagnostics: [],
+        toolFailures: [],
+    });
+});
+
+test("overlapping scopes charge each breakpoint once, including the untracked one", () => {
+    const repo = countedLintFixture();
+    repo.write("packages/lib/legacy.ts", "debugger;\ndebugger;\n");
+    repo.write("packages/lib/new file.ts", "debugger;\n");
+    const more = repo.run(
+        "lint",
+        "packages/lib",
+        "packages/lib/legacy.ts",
+        "--json",
+    );
+    expect(more.code, more.output).toBe(1);
+    expect(JSON.parse(more.output).diagnostics).toMatchObject([
+        { file: "packages/lib/legacy.ts", line: 2, rule: "eslint/no-debugger" },
+        { file: "packages/lib/new file.ts", rule: "eslint/no-debugger" },
+    ]);
+});
+
+test("removing the last breakpoint leaves the count with nowhere to hide", () => {
+    const repo = countedLintFixture();
+    repo.write("packages/lib/legacy.ts", "export {};\n");
+    const stale = repo.run("lint", "packages/lib/legacy.ts", "--json");
+    expect(stale.code, stale.output).toBe(1);
+    expect(JSON.parse(stale.output).diagnostics).toMatchObject([
+        {
+            file: "packages/lib/legacy.ts",
+            tool: "sindri",
+            rule: "exception-count",
+        },
+    ]);
+});
+
+test("a broken lint config cannot retire debt", () => {
+    const repo = countedLintFixture();
+    repo.write(".oxlintrc.json", "{");
+    const failed = repo.run("lint", "packages/lib", "--json");
+    expect(failed.code, failed.output).toBe(2);
+    expect(JSON.parse(failed.output)).toMatchObject({
+        diagnostics: [],
+        toolFailures: [{ tool: "oxlint" }],
+    });
+});
+
+test.each(["oxlint", "sindri"])(
+    "mounted DSP honors type-aware lint configured in %s in full and narrow runs",
+    (owner) => {
+        const repo = fixture(
+            owner === "sindri"
+                ? { quality: { oxlint: { typeAware: true } } }
+                : {},
+            {
+                ".gitignore": "node_modules/\n",
+                ".prettierignore": "**/*\n",
+                ".oxlintrc.json": JSON.stringify({
+                    options: {
+                        typeAware: owner === "oxlint",
+                        reportUnusedDisableDirectives: "error",
+                    },
+                    jsPlugins: [
+                        { name: "dusk", specifier: "@dusk/sindri/oxlint-plugin" },
+                    ],
+                    rules: {
+                        "typescript/no-floating-promises": "error",
+                        "dusk/no-test-in-loop": "error",
+                    },
+                }),
+                "tsconfig.json":
+                    '{"compilerOptions":{"target":"ESNext","strict":true}}',
+                "packages/lib/task.ts": "Promise.resolve(42);\n",
+                "packages/dusk-shared/.oxlintrc.json": readFileSync(
+                    join(import.meta.dirname, "../../../.oxlintrc.json"),
+                    "utf8",
+                ),
+                "packages/dusk-shared/packages/sample/index.ts": "export {};\n",
+            },
+        );
+        mkdirSync(join(repo.root, "node_modules/@dusk"), { recursive: true });
+        symlinkSync(
+            join(import.meta.dirname, ".."),
+            join(repo.root, "node_modules/@dusk/sindri"),
+            "dir",
+        );
+        symlinkSync(
+            dirname(
+                fileURLToPath(
+                    import.meta.resolve("oxlint-tsgolint/package.json"),
+                ),
+            ),
+            join(repo.root, "node_modules/oxlint-tsgolint"),
+            "dir",
+        );
+        for (const flags of [[], ["lint", "packages/lib"]]) {
+            const run = repo.run(...flags, "--json");
+            expect(run.code, run.output).toBe(1);
+            const report = JSON.parse(run.output);
+            expect(report.toolFailures).toEqual([]);
+            expect(report.diagnostics).toContainEqual(
+                expect.objectContaining({
+                    file: "packages/lib/task.ts",
+                    rule: "typescript/no-floating-promises",
+                }),
+            );
+        }
+    },
+);
+
+test("the DSP gate still rejects unused disables without a root-only option in its mounted file", () => {
+    const repo = fixture(
+        { quality: { oxlint: { reportUnusedDisableDirectives: "error" } } },
+        {
+            ".oxlintrc.json": '{"rules":{"eslint/no-debugger":"error"}}',
+            "packages/lib/clean.ts":
+                "// oxlint-disable-next-line no-debugger -- The debugger already left.\nexport {};\n",
+        },
+    );
+    const run = repo.run("lint", "packages/lib", "--json");
+    expect(run.code, run.output).toBe(1);
+    expect(JSON.parse(run.output).diagnostics).toMatchObject([
+        {
+            file: "packages/lib/clean.ts",
+            tool: "oxlint",
+            severity: "error",
+            message: expect.stringMatching(/unused/i),
+        },
+    ]);
+});
+
+test.each([[], ["../outside"], ["/tmp"], ["--staged", "packages/lib"]])(
+    "counted lint rejects missing or conflicting scope %j",
+    (...flags) => {
+        const repo = fixture({}, {});
+        const run = repo.run("lint", ...flags, "--json");
+        expect(run.code, run.output).toBe(2);
+        expect(JSON.parse(run.output)).toMatchObject({
+            error: { code: "USAGE_ERROR" },
+        });
+    },
+);

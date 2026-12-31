@@ -2,7 +2,7 @@
 
 `@dusk/sindri` runs the product's quality gate: `sindri quality`. It runs the product's own oxfmt, oxlint and Knip config, Sindri's import-graph checks and the product's commands, then applies counted exceptions and reports one result.
 
-Sindri ships optional lint rules, an Effect compiler preset and a Knip preprocessor. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the syntax-only oxfmt, oxlint and Knip binaries it runs, spawning them through `process.execPath` so `sindri quality` runs under Bun without requiring `node` or `pnpm` on `PATH`. Type-dependent checks belong in the product's single typecheck pass (`effect-tsgo` / `tsc`), not in oxlint.
+Sindri ships optional lint rules, an Effect compiler preset and a Knip preprocessor. The product owns `.oxfmtrc.json`, `.oxlintrc.json`, its Knip config and its TypeScript config. Sindri bundles the oxfmt, oxlint and Knip binaries it runs, spawning them through `process.execPath` so `sindri quality` runs under Bun without requiring `node` or `pnpm` on `PATH`. Oxlint defaults to syntax checks. Products can keep [type-aware lint](#counted-package-lint) alongside their compiler pass.
 
 ## Setup
 
@@ -73,7 +73,7 @@ the first pin bump. Run from the product root.
   and their transitive dependents; in Bun repos, `changed.ts` reads root
   `package.json` `workspaces` (array or `{ packages }` object) and resolves
   transitive dependents directly with no `pnpm` on `PATH`. It runs Turbo
-  `check --only` for those packages, then `lint` and `oxfmt --check` on their
+  `check --only` for those packages, then the root `lint:changed` script (falling back to `lint`) and `oxfmt --check` on their
   paths (`pnpm`/`pnpm exec` or `bun run`/`bun x`). If the root depends on one,
   it also runs the root `check:effect` script when defined, falling back to `tsc --noEmit`, and includes `scripts/`.
 - Root Vitest runs through `test:unit` with selected directories and
@@ -115,6 +115,31 @@ Skip empty selections. Pass `vitest` as arguments only to Vitest tasks.
 An empty argument list runs the whole selected package. Products own DB
 and browser selection, sharding, extra test owners and environment setup.
 
+### Counted package lint
+
+To apply `quality.exceptions` to narrow `checkChanged` runs, add this script to the product root after updating the DSP pin.
+
+```json
+{
+    "scripts": {
+        "lint:changed": "sindri lint"
+    }
+}
+```
+
+Local and PR runs pass the affected directories to this script. Keep the existing `lint` script for direct use. Products with a custom `checks(plan)` or a separate CI selector can call the same command with the selected paths. Use `quality` for full plans and skip empty plans.
+
+```sh
+pnpm exec sindri lint packages/lib apps/web --json
+bun run lint:changed packages/lib apps/web
+```
+
+Give `sindri lint` one or more literal files or directories relative to the Git root. It checks tracked and non-ignored untracked source files under those paths, including unchanged files. Only Oxlint runs. Its counts apply per rule and file. New errors and stale counts fail the pass. Files outside the selection, deleted files and files Oxlint ignores cannot generate stale counts here. Keep the full quality gate to catch obsolete entries elsewhere. The same [output and exit codes](#output-and-exit-codes) apply. The command takes a heavy slot and reuses an inherited one.
+
+Both `sindri lint` and `sindri quality` discover the product's Oxlint config. Keep `options.typeAware: true` there and install `oxlint-tsgolint` at the product root for type-aware rules. If the existing script passes `--type-aware` instead, set `quality.oxlint.typeAware: true` in `sindri.config.ts` so both Sindri commands pass it. Keep any other script-specific checks in the product's workflow.
+
+Oxlint allows `options.reportUnusedDisableDirectives` only at the workspace root. DSP can be mounted under another workspace, so it sets `quality.oxlint.reportUnusedDisableDirectives: "error"` in its own Sindri config. This passes the equivalent CLI flag in both gates. Products can keep the option in their root Oxlint config.
+
 ## Heavy local checks
 
 Wrap local test, typecheck and build runs with `pnpm exec dsp-heavy <cmd> [args…]`,
@@ -127,7 +152,7 @@ inherited slot and cache settings, so wrapped leaves can deadlock behind their p
 After a submodule re-pin adds this bin, run `pnpm install --force` from the product
 root to refresh workspace bin links.
 
-`sindri quality` takes a slot automatically; children reuse an inherited slot.
+`sindri quality` and `sindri lint` take a slot automatically. Children reuse an inherited slot.
 Full suites belong in CI.
 
 Jobs share three slots per host user under `${XDG_CACHE_HOME:-~/.cache}/dsp-heavy/slot-<i>`.
@@ -252,7 +277,7 @@ An exception is `{ rule, files, reason }`. `rule` is the finding's `tool/rule`, 
 
 The count must match exactly:
 
-- More findings than the count reports every finding for that rule and file, because Sindri cannot tell which ones are new.
+- Findings above the count remain in the report, in source order.
 - Fewer findings reports `sindri/exception-count`. Lower the count in the change that removes findings, and remove a file once it reaches zero.
 
 Sindri skips the count check for a tool that failed in that run.
@@ -374,7 +399,7 @@ Products declare bans in their own `.oxlintrc.json` with `no-restricted-imports`
 }
 ```
 
-These findings report as `oxlint/eslint/no-restricted-imports`. Oxlint runs syntax-only (`"typeAware": false, "typeCheck": false`); enable `dusk/no-type-assertion` for type assertions and enforce type-dependent Effect diagnostics in `effect-tsgo`.
+These findings report as `oxlint/eslint/no-restricted-imports`. This example runs syntax-only (`"typeAware": false, "typeCheck": false`); enable `dusk/no-type-assertion` for type assertions and enforce type-dependent Effect diagnostics in `effect-tsgo`.
 
 ## Run
 
@@ -391,7 +416,7 @@ pnpm exec sindri quality --json-file .reports/sindri.json
 | `--changed`    | Files changed against `--base` (default `HEAD`), plus untracked files |
 | `--staged`     | Files staged in the Git index                                         |
 
-Every mode runs every tool on the whole workspace. Selection filters findings from Oxfmt, Oxlint, Knip and the import graph after exceptions apply, except for owner cycles. Command diagnostics still report across the whole workspace, and a broken tool config fails a partial run. Sindri ignores `node_modules` and `.codex` directories.
+Every `quality` mode runs every tool on the whole workspace. Selection filters findings from Oxfmt, Oxlint, Knip and the import graph after exceptions apply, except for owner cycles. Command diagnostics still report across the whole workspace, and a broken tool config fails a partial run. Sindri ignores `node_modules` and `.codex` directories.
 
 Each tool and configured command has 20 minutes to finish. A run past that limit counts as a tool failure.
 

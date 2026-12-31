@@ -36,6 +36,7 @@
         "@effect/vitest": "catalog:",
         "@types/bun": "catalog:",
         "@types/picomatch": "catalog:",
+        "oxlint-tsgolint": "catalog:",
         "svelte": "catalog:",
         "vitest": "catalog:"
     },

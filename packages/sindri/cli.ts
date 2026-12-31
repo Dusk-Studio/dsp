@@ -11,13 +11,15 @@ import { enterHeavySlot } from "./heavy.ts";
 import { ConfigError, loadSindriConfig } from "./index.ts";
 import { hasLocalPath, localPathMessage } from "./local-path.ts";
 import { cycleSnapshot, sourceGraph } from "./owner-cycles.ts";
-import { runQuality } from "./quality.ts";
+import { runLint, runQuality } from "./quality.ts";
 
 const help = `Usage: sindri quality [--changed [--base <ref>] | --staged] [--json] [--json-file <path>]
 
+       sindri lint <path>... [--json] [--json-file <path>]
        sindri owner-cycles
        sindri commit-msg <file>
 
+Run only Oxlint and its counted exceptions with lint. Paths are relative to the Git root.
 Print cyclic imports with owner-cycles.
 Check the Git workspace with Oxfmt, Oxlint, Knip and configured checks.
 --changed  Select changed and untracked paths. The base defaults to HEAD.
@@ -29,9 +31,12 @@ class UsageError extends Error {}
 function options(args: string[]) {
     const [command, ...flags] = args;
     const globalHelp = command === "--help" || command === "-h";
-    if (!globalHelp && command !== "quality")
-        throw new UsageError("Expected sindri quality. Run sindri --help.");
-    const { values } = parseArgs({
+    if (!globalHelp && command !== "quality" && command !== "lint")
+        throw new UsageError(
+            "Expected sindri quality or lint. Run sindri --help.",
+        );
+    const { values, positionals } = parseArgs({
+        allowPositionals: command === "lint",
         args: globalHelp ? ["--help"] : flags,
         options: {
             json: { type: "boolean" },
@@ -44,7 +49,7 @@ function options(args: string[]) {
     });
     if (values["json-file"]?.trim() === "")
         throw new UsageError("--json-file requires a path");
-    return values;
+    return { ...values, lintPaths: command === "lint" ? positionals : undefined };
 }
 
 function errorResult(error: { message: string }) {
@@ -133,6 +138,29 @@ const main = Effect.fnUntraced(function* (args: string[]) {
                     new UsageError("--base requires a ref"),
                 );
             if (flags.help) return;
+            if (flags.lintPaths) {
+                if (changed || staged)
+                    return yield* Effect.fail(
+                        new UsageError(
+                            "sindri lint takes paths, not --changed or --staged",
+                        ),
+                    );
+                if (
+                    !flags.lintPaths.length ||
+                    flags.lintPaths.some(
+                        (path) =>
+                            !path.trim() ||
+                            path.startsWith("/") ||
+                            path.split("/").includes(".."),
+                    )
+                )
+                    return yield* Effect.fail(
+                        new UsageError(
+                            "sindri lint requires workspace-relative paths",
+                        ),
+                    );
+                return yield* runLint(yield* loadSindriConfig(), flags.lintPaths);
+            }
             const context = yield* loadSindriConfig();
             return yield* runQuality(context, {
                 changed,
@@ -173,7 +201,7 @@ const main = Effect.fnUntraced(function* (args: string[]) {
 });
 
 if (
-    (process.argv[2] === "quality" || process.argv[2] === "owner-cycles") &&
+    ["quality", "lint", "owner-cycles"].includes(process.argv[2] ?? "") &&
     !process.argv.includes("--help") &&
     !process.argv.includes("-h")
 ) {

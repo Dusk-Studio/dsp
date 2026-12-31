@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Effect, Schema } from "effect";
 
 import { runCommand, type CommandResult } from "./command.ts";
-import type { Diagnostic } from "./config.ts";
+import type { Diagnostic, QualityConfig } from "./config.ts";
 
 const scripts = {
     oxfmt: () => new URL("../bin/oxfmt", import.meta.resolve("oxfmt")),
@@ -89,6 +89,7 @@ export const formatFiles = Effect.fnUntraced(function* (
 
 const optional = Schema.optionalKey;
 const lintReport = Schema.Struct({
+    number_of_files: optional(Schema.Finite),
     diagnostics: Schema.Array(
         Schema.Struct({
             code: optional(Schema.String),
@@ -122,21 +123,47 @@ function decodeReport<S extends Schema.Constraint>(
 export const lintFiles = Effect.fnUntraced(function* (
     root: string,
     files: string[],
+    options: QualityConfig["oxlint"],
+    scoped = false,
 ) {
     const paths = files.filter((file) =>
         /\.(?:[cm]?[jt]sx?|svelte|vue|astro)$/.test(file),
     );
-    const result = yield* runTool("oxlint", root, [
-        "--format",
-        "json",
+    const args = [
+        ...(options?.typeAware ? ["--type-aware"] : []),
+        ...(options?.reportUnusedDisableDirectives
+            ? [
+                  `--report-unused-disable-directives-severity=${options.reportUnusedDisableDirectives}`,
+              ]
+            : []),
         "--no-error-on-unmatched-pattern",
         ...(paths.length
             ? ["--", ...paths.map((file) => `./${file}`)]
             : ["--ignore-pattern", "**", "."]),
-    ]);
+    ];
+    const result = yield* runTool("oxlint", root, ["--format", "json", ...args]);
     const report = yield* decodeReport(lintReport, result);
     yield* checkExit(result, report.diagnostics.length);
-    return report.diagnostics.map(
+    // A clean file and an ignored file both produce zero diagnostics. Only one paid down debt.
+    const analyzed = new Set(paths);
+    if (scoped && report.number_of_files !== paths.length) {
+        const listing = yield* runTool("oxlint", root, [
+            "--debug=files",
+            ...args,
+        ]);
+        yield* checkExit(listing, 0);
+        const listed = new Set(
+            listing.stdout
+                .split(/\r?\n/)
+                .map((file) => relativeFilename(root, file)),
+        );
+        for (const file of analyzed) if (!listed.has(file)) analyzed.delete(file);
+        if (analyzed.size !== report.number_of_files)
+            return yield* Effect.fail(
+                new Error("Oxlint file list disagrees with the lint report"),
+            );
+    }
+    const diagnostics = report.diagnostics.map(
         (item): Diagnostic => ({
             tool: "oxlint",
             severity: item.severity ?? "error",
@@ -146,6 +173,7 @@ export const lintFiles = Effect.fnUntraced(function* (
             message: item.message,
         }),
     );
+    return { diagnostics, analyzed };
 });
 
 const knipReport = Schema.Struct({

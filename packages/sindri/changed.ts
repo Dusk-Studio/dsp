@@ -348,16 +348,20 @@ export function checkChanged(options: Options = {}, plan = changedPlan(options))
             "--only",
             ...plan.packages.map((pkg) => "--filter=" + pkg.name),
         );
+        const manifest: PackageManifest = JSON.parse(
+            readFileSync("package.json", "utf8"),
+        );
         if (plan.root) {
-            const manifest: PackageManifest = JSON.parse(
-                readFileSync("package.json", "utf8"),
-            );
             if (typeof manifest.scripts?.["check:effect"] === "string")
                 runScript(pm, "check:effect");
             else runBin(pm, "tsc", "--noEmit");
             paths.push("scripts");
         }
-        runScript(pm, "lint", ...paths);
+        const lint =
+            typeof manifest.scripts?.["lint:changed"] === "string"
+                ? "lint:changed"
+                : "lint";
+        runScript(pm, lint, ...paths);
         runBin(pm, "oxfmt", "--check", ...paths);
     }
     if (plan.full || (options.units === "turbo" && plan.root))

@@ -35,8 +35,5 @@
             "name": "dusk",
             "specifier": "@dusk/sindri/oxlint-plugin"
         }
-    ],
-    "options": {
-        "reportUnusedDisableDirectives": "error"
-    }
+    ]
 }

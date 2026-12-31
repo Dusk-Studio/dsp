@@ -41,6 +41,14 @@ const exception = Schema.Struct({
 });
 
 export const qualityConfigSchema = Schema.Struct({
+    oxlint: Schema.optionalKey(
+        Schema.Struct({
+            typeAware: Schema.optionalKey(Schema.Literal(true)),
+            reportUnusedDisableDirectives: Schema.optionalKey(
+                Schema.Literals(["error", "warn"]),
+            ),
+        }),
+    ),
     commands: Schema.optionalKey(
         Schema.Array(
             Schema.Struct({
